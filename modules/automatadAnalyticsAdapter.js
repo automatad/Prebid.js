@@ -4,11 +4,14 @@ import {
   logMessage
 } from '../src/utils.js';
 
-import { EVENTS } from '../src/constants.js';
 import adapter from '../libraries/analyticsAdapter/AnalyticsAdapter.js';
 import adapterManager from '../src/adapterManager.js';
 import { config } from '../src/config.js';
 import { MODULE_TYPE_ANALYTICS } from '../src/activities/modules.js';
+import { ACTIVITY_ACCESS_DEVICE, ACTIVITY_REPORT_ANALYTICS } from '../src/activities/activities.js';
+import { activityParams } from '../src/activities/activityParams.js';
+import { ACTIVITY_PARAM_ANL_CONFIG } from '../src/activities/params.js';
+import { isActivityAllowed } from '../src/activities/rules.js';
 import { getStorageManager } from '../src/storageManager.js';
 import * as events from '../src/events.js';
 import { getExternalVideoEventName } from '../libraries/video/shared/helpers.js';
@@ -26,14 +29,45 @@ import {
   BID_IMPRESSION,
   BID_ERROR
 } from '../libraries/video/constants/events.js';
-
-/** Prebid Event Handlers */
+import { getGlobal } from '../src/prebidGlobal.js';
+import { getGlobalVarName } from '../src/buildOptions.js';
+import { EVENTS } from '../src/constants.js';
+import { allConsent, gdprDataHandler, gppDataHandler, uspDataHandler } from '../src/consentHandler.js';
+import { getConsent } from '../libraries/consentManagement/consentUtils.js';
 
 const ADAPTER_CODE = 'automatadAnalytics';
-export const storage = getStorageManager({ moduleType: MODULE_TYPE_ANALYTICS, moduleName: ADAPTER_CODE });
-const trialCountMilsMapping = [1500, 3000, 5000, 10000];
+export const GVLID = 1464;
+export const storage = getStorageManager({
+  gvlid: GVLID,
+  moduleType: MODULE_TYPE_ANALYTICS,
+  moduleName: ADAPTER_CODE
+});
+const RETRY_DELAYS = [1500, 3000, 5000, 10000];
+const FLUSH_DELAY = 1000;
 
-var isLoggingEnabled; var queuePointer = 0; var retryCount = 0; var timer = null; var __atmtdAnalyticsQueue = []; var qBeingUsed; var qTraversalComplete;
+const HANDLER_ALIASES = {
+  bidTimeout: 'bidderTimeoutHandler',
+  slotRenderEnded: 'slotRenderEndedGPTHandler',
+  slotRequested: 'slotRequestedGPTHandler',
+};
+
+const BASE_ADAPTER_EVENTS = [
+  EVENTS.AUCTION_INIT,
+  EVENTS.BID_RESPONSE,
+  EVENTS.BID_REJECTED,
+  EVENTS.NO_BID,
+  EVENTS.AUCTION_END,
+  EVENTS.BID_WON,
+  EVENTS.AD_RENDER_SUCCEEDED
+];
+
+function configurationForBaseAdapter(configuration) {
+  const requested = configuration.includeEvents;
+  const includeEvents = Array.isArray(requested)
+    ? BASE_ADAPTER_EVENTS.filter((eventName) => requested.includes(eventName))
+    : BASE_ADAPTER_EVENTS;
+  return Object.assign({}, configuration, { includeEvents });
+}
 
 const prettyLog = (level, text, isGroup = false, cb = () => {}) => {
   if (self.isLoggingEnabled === undefined) {
@@ -66,212 +100,195 @@ const prettyLog = (level, text, isGroup = false, cb = () => {}) => {
   }
 };
 
-const processEvents = () => {
-  if (self.retryCount === trialCountMilsMapping.length) {
-    self.prettyLog('error', `Aggregator still hasn't loaded. Processing que stopped`, trialCountMilsMapping, self.retryCount);
-    return;
+export class MileAnalyticsBridge {
+  constructor() {
+    this.events = [];
+    this.cursor = 0;
+    this.flushing = false;
+    this.retryCount = 0;
+    this.stopped = false;
+    this.timeout = null;
+    this.config = {};
+    this.initCalled = false;
   }
 
-  self.prettyLog('status', `Que has been inactive for a while. Adapter starting to process que now... Trial Count = ${self.retryCount + 1}`);
+  get busy() { return this.flushing || this.cursor < this.events.length; }
+  get idle() { return !this.busy; }
 
-  let shouldTryAgain = false;
+  push(eventType, payload) {
+    if (this.stopped) return;
+    const handler = this.resolve(eventType);
+    if (handler && !this.busy) {
+      this.deliver(handler, eventType, payload);
+      return;
+    }
+    this.enqueue(eventType, payload);
+  }
 
-  while (self.queuePointer < self.__atmtdAnalyticsQueue.length) {
-    const eventType = self.__atmtdAnalyticsQueue[self.queuePointer][0];
-    const args = self.__atmtdAnalyticsQueue[self.queuePointer][1];
+  resolve(eventType) {
+    if (eventType === 'init') {
+      const init = window.atmtdAnalytics?.init;
+      return typeof init === 'function' ? init : null;
+    }
+    const name = HANDLER_ALIASES[eventType] || `${eventType}Handler`;
+    const handler = window.atmtdAnalytics?.[name];
+    return typeof handler === 'function' ? handler : null;
+  }
 
+  /**
+   * Called once config is on the bridge, before any event listener is registered.
+   * A loaded SDK is initialized immediately. Otherwise init is the first queued event
+   * and does not start a flush timer.
+   */
+  callOrQueueInit() {
+    const init = this.resolve('init');
+    if (init && this.idle) {
+      this.deliver(init, 'init');
+      return;
+    }
+    this.insertInit();
+  }
+
+  insertInit() {
+    if (this.initCalled || this.cursor > 0) return;
+    if (this.events.some(([eventType]) => eventType === 'init')) return;
+    this.events.unshift(['init']);
+  }
+
+  enqueue(eventType, payload) {
+    if (eventType !== 'init') this.insertInit();
+    this.events.push([eventType, payload]);
+    this.scheduleFlush();
+  }
+
+  // Each queued event restarts the quiet period. The queue flushes once, 1s after the last event.
+  scheduleFlush() {
+    if (this.flushing || this.stopped) return;
+    this.clearTimer();
+    this.timeout = setTimeout(() => this.flush(), FLUSH_DELAY);
+  }
+
+  clearTimer() {
+    if (this.timeout != null) {
+      clearTimeout(this.timeout);
+      this.timeout = null;
+    }
+  }
+
+  flush() {
+    if (this.stopped || this.flushing) return;
+    this.clearTimer();
+    this.flushing = true;
     try {
-      switch (eventType) {
-        case EVENTS.AUCTION_INIT:
-          if (window.atmtdAnalytics && window.atmtdAnalytics.auctionInitHandler) {
-            window.atmtdAnalytics.auctionInitHandler(args);
-          } else {
-            shouldTryAgain = true;
-          }
-          break;
-        case EVENTS.BID_REQUESTED:
-          if (window.atmtdAnalytics && window.atmtdAnalytics.bidRequestedHandler) {
-            window.atmtdAnalytics.bidRequestedHandler(args);
-          }
-          break;
-        case EVENTS.BID_RESPONSE:
-          if (window.atmtdAnalytics && window.atmtdAnalytics.bidResponseHandler) {
-            window.atmtdAnalytics.bidResponseHandler(args);
-          }
-          break;
-        case EVENTS.BID_REJECTED:
-          if (window.atmtdAnalytics && window.atmtdAnalytics.bidRejectedHandler) {
-            window.atmtdAnalytics.bidRejectedHandler(args);
-          }
-          break;
-        case EVENTS.BIDDER_DONE:
-          if (window.atmtdAnalytics && window.atmtdAnalytics.bidderDoneHandler) {
-            window.atmtdAnalytics.bidderDoneHandler(args);
-          }
-          break;
-        case EVENTS.BID_WON:
-          if (window.atmtdAnalytics && window.atmtdAnalytics.bidWonHandler) {
-            window.atmtdAnalytics.bidWonHandler(args);
-          }
-          break;
-        case EVENTS.NO_BID:
-          if (window.atmtdAnalytics && window.atmtdAnalytics.noBidHandler) {
-            window.atmtdAnalytics.noBidHandler(args);
-          }
-          break;
-        case EVENTS.BID_TIMEOUT:
-          if (window.atmtdAnalytics && window.atmtdAnalytics.bidderTimeoutHandler) {
-            window.atmtdAnalytics.bidderTimeoutHandler(args);
-          }
-          break;
-        case EVENTS.AUCTION_DEBUG:
-          if (window.atmtdAnalytics && window.atmtdAnalytics.auctionDebugHandler) {
-            window.atmtdAnalytics.auctionDebugHandler(args);
-          }
-          break;
-        case 'videoAuctionAdLoadAttempt':
-          if (window.atmtdAnalytics && window.atmtdAnalytics.videoAuctionAdLoadAttemptHandler) {
-            window.atmtdAnalytics.videoAuctionAdLoadAttemptHandler(args);
-          } else if (!window.atmtdAnalytics) {
-            shouldTryAgain = true;
-          }
-          break;
-        case 'videoAuctionAdLoadQueued':
-          if (window.atmtdAnalytics && window.atmtdAnalytics.videoAuctionAdLoadQueuedHandler) {
-            window.atmtdAnalytics.videoAuctionAdLoadQueuedHandler(args);
-          } else if (!window.atmtdAnalytics) {
-            shouldTryAgain = true;
-          }
-          break;
-        case 'videoAuctionAdLoadAbort':
-          if (window.atmtdAnalytics && window.atmtdAnalytics.videoAuctionAdLoadAbortHandler) {
-            window.atmtdAnalytics.videoAuctionAdLoadAbortHandler(args);
-          } else if (!window.atmtdAnalytics) {
-            shouldTryAgain = true;
-          }
-          break;
-        case 'videoBidImpression':
-          if (window.atmtdAnalytics && window.atmtdAnalytics.videoBidImpressionHandler) {
-            window.atmtdAnalytics.videoBidImpressionHandler(args);
-          } else if (!window.atmtdAnalytics) {
-            shouldTryAgain = true;
-          }
-          break;
-        case 'videoBidError':
-          if (window.atmtdAnalytics && window.atmtdAnalytics.videoBidErrorHandler) {
-            window.atmtdAnalytics.videoBidErrorHandler(args);
-          } else if (!window.atmtdAnalytics) {
-            shouldTryAgain = true;
-          }
-          break;
-        case 'videoAdLoaded':
-          if (window.atmtdAnalytics && window.atmtdAnalytics.videoAdLoadedHandler) {
-            window.atmtdAnalytics.videoAdLoadedHandler(args);
-          } else if (!window.atmtdAnalytics) {
-            shouldTryAgain = true;
-          }
-          break;
-        case 'videoAdStarted':
-          if (window.atmtdAnalytics && window.atmtdAnalytics.videoAdStartedHandler) {
-            window.atmtdAnalytics.videoAdStartedHandler(args);
-          } else if (!window.atmtdAnalytics) {
-            shouldTryAgain = true;
-          }
-          break;
-        case 'videoAdImpression':
-          if (window.atmtdAnalytics && window.atmtdAnalytics.videoAdImpressionHandler) {
-            window.atmtdAnalytics.videoAdImpressionHandler(args);
-          } else if (!window.atmtdAnalytics) {
-            shouldTryAgain = true;
-          }
-          break;
-        case 'videoAdSkipped':
-          if (window.atmtdAnalytics && window.atmtdAnalytics.videoAdSkippedHandler) {
-            window.atmtdAnalytics.videoAdSkippedHandler(args);
-          } else if (!window.atmtdAnalytics) {
-            shouldTryAgain = true;
-          }
-          break;
-        case 'videoAdError':
-          if (window.atmtdAnalytics && window.atmtdAnalytics.videoAdErrorHandler) {
-            window.atmtdAnalytics.videoAdErrorHandler(args);
-          } else if (!window.atmtdAnalytics) {
-            shouldTryAgain = true;
-          }
-          break;
-        case 'videoAdComplete':
-          if (window.atmtdAnalytics && window.atmtdAnalytics.videoAdCompleteHandler) {
-            window.atmtdAnalytics.videoAdCompleteHandler(args);
-          } else if (!window.atmtdAnalytics) {
-            shouldTryAgain = true;
-          }
-          break;
-        case AD_QUARTILE_EVENT:
-          if (window.atmtdAnalytics && window.atmtdAnalytics.videoAdQuartileHandler) {
-            window.atmtdAnalytics.videoAdQuartileHandler(args);
-          } else if (!window.atmtdAnalytics) {
-            shouldTryAgain = true;
-          }
-          break;
-        case 'slotRenderEnded':
-          if (window.atmtdAnalytics && window.atmtdAnalytics.slotRenderEndedGPTHandler) {
-            window.atmtdAnalytics.slotRenderEndedGPTHandler(args);
-          } else {
-            shouldTryAgain = true;
-          }
-          break;
-        case 'impressionViewable':
-          if (window.atmtdAnalytics && window.atmtdAnalytics.impressionViewableHandler) {
-            window.atmtdAnalytics.impressionViewableHandler(args);
-          } else {
-            shouldTryAgain = true;
-          }
-          break;
+      while (this.cursor < this.events.length) {
+        const [eventType, payload] = this.events[this.cursor];
+        const handler = this.resolve(eventType);
+        if (!handler) {
+          this.scheduleRetry();
+          return;
+        }
+        this.deliver(handler, eventType, payload);
+        this.cursor += 1;
       }
+      this.retryCount = 0;
+      this.events.splice(0, this.cursor);
+      this.cursor = 0;
+    } finally {
+      this.flushing = false;
+    }
+    if (!this.stopped && this.timeout == null && this.cursor < this.events.length) {
+      this.scheduleFlush();
+    }
+  }
 
-      if (shouldTryAgain) break;
+  deliver(handler, eventType, payload) {
+    if (eventType === 'init') this.initCalled = true;
+    try {
+      handler(payload);
     } catch (error) {
-      self.prettyLog('error', `Unhandled Error while processing ${eventType} of ${self.queuePointer}th index in the que. Will not be retrying this raw event ...`, true, () => {
-        logError(`The error is `, error);
+      prettyLog('error', `Unhandled Error while processing ${eventType} at index ${this.cursor}. Skipping this event.`, true, () => {
+        logError('The error is ', error);
       });
     }
-
-    self.queuePointer = self.queuePointer + 1;
   }
 
-  if (shouldTryAgain) {
-    if (trialCountMilsMapping[self.retryCount]) self.prettyLog('warn', `Adapter failed to process event as aggregator has not loaded. Retrying in ${trialCountMilsMapping[self.retryCount]}ms ...`);
-    setTimeout(self.processEvents, trialCountMilsMapping[self.retryCount]);
-    self.retryCount = self.retryCount + 1;
-  } else {
-    self.qBeingUsed = false;
-    self.qTraversalComplete = true;
+  scheduleRetry() {
+    this.clearTimer();
+    if (this.retryCount >= RETRY_DELAYS.length) {
+      this.stopped = true;
+      logError('ATD Analytics Adapter: SDK has not loaded. Processing stopped; new events will not be queued.');
+      return;
+    }
+    const delay = RETRY_DELAYS[this.retryCount];
+    this.retryCount += 1;
+    this.timeout = setTimeout(() => this.flush(), delay);
   }
-};
 
-const addGPTHandlers = () => {
-  const googletag = window.googletag || {};
-  googletag.cmd = googletag.cmd || [];
-  googletag.cmd.push(() => {
-    googletag.pubads().addEventListener('slotRenderEnded', (event) => {
-      if (window.atmtdAnalytics && window.atmtdAnalytics.slotRenderEndedGPTHandler && !self.qBeingUsed) {
-        window.atmtdAnalytics.slotRenderEndedGPTHandler(event);
-        return;
-      }
-      self.__atmtdAnalyticsQueue.push(['slotRenderEnded', event]);
-      self.prettyLog(`warn`, `Aggregator not initialised at auctionInit, exiting slotRenderEnded handler and pushing to que instead`);
-    });
+  reset() {
+    this.clearTimer();
+    this.events = [];
+    this.cursor = 0;
+    this.flushing = false;
+    this.retryCount = 0;
+    this.stopped = false;
+    this.config = {};
+    this.initCalled = false;
+  }
+}
 
-    googletag.pubads().addEventListener('impressionViewable', (event) => {
-      if (window.atmtdAnalytics && window.atmtdAnalytics.impressionViewableHandler && !self.qBeingUsed) {
-        window.atmtdAnalytics.impressionViewableHandler(event);
-        return;
-      }
-      self.__atmtdAnalyticsQueue.push(['impressionViewable', event]);
-      self.prettyLog(`warn`, `Aggregator not initialised at auctionInit, exiting impressionViewable handler and pushing to que instead`);
-    });
+export const mileAnalyticsBridge = new MileAnalyticsBridge();
+
+function purposeFlag(gdpr, purposeNo) {
+  if (!gdpr) return undefined;
+  try {
+    return getConsent(gdpr, 'purpose', purposeNo, GVLID).purpose;
+  } catch (e) {
+    return undefined;
+  }
+}
+
+function analyticsActivityParams(configuration) {
+  return activityParams(MODULE_TYPE_ANALYTICS, ADAPTER_CODE, configuration
+    ? { [ACTIVITY_PARAM_ANL_CONFIG]: configuration }
+    : undefined);
+}
+
+function refreshBridgeConfig(configuration) {
+  const options = configuration?.options || {};
+  const key = options.key === 'gpid' ? 'gpid' : 'adunitcode';
+  const gdpr = gdprDataHandler.getConsentData();
+  const params = analyticsActivityParams(configuration);
+  Object.assign(mileAnalyticsBridge.config, {
+    key,
+    prebid: {
+      version: getGlobal().version,
+      globalName: getGlobalVarName(),
+      global: getGlobal(),
+    },
+    storage: {
+      deviceAccess: config.getConfig('deviceAccess'),
+      accessDevice: isActivityAllowed(ACTIVITY_ACCESS_DEVICE, params),
+    },
+    consent: {
+      reportAnalytics: isActivityAllowed(ACTIVITY_REPORT_ANALYTICS, params),
+      gdpr,
+      usp: uspDataHandler.getConsentData(),
+      gpp: gppDataHandler.getConsentData(),
+      purpose1: purposeFlag(gdpr, 1),
+      purpose7: purposeFlag(gdpr, 7),
+    },
   });
-};
+  window.mileAnalyticsBridge = { config: mileAnalyticsBridge.config };
+}
+
+let adapterEnabled = false;
+let lastAnalyticsConfig = null;
+
+allConsent.onChange(() => {
+  if (adapterEnabled) {
+    refreshBridgeConfig(lastAnalyticsConfig);
+  }
+});
 
 const VIDEO_EVENTS = [
   AUCTION_AD_LOAD_ATTEMPT,
@@ -309,8 +326,6 @@ const resetQuartileState = (args) => {
   }
 };
 
-// Sample high-frequency adTime ticks into quartile events (25/50/75).
-// Most ticks return null and are dropped, at most one emit per quartile per ad.
 const sampleAdTimeToQuartile = (args) => {
   const time = args && args.time;
   const duration = args && args.duration;
@@ -358,13 +373,11 @@ const removeVideoHandlers = () => {
 const addVideoHandlers = (configuration = {}) => {
   self.removeVideoHandlers();
   const { includeEvents, excludeEvents = [] } = configuration;
-  // if includeEvents is set, only those that appear in the whitelist.
   const trackedVideoEvents = VIDEO_EVENTS
     .filter((ev) => includeEvents == null || includeEvents.includes(ev))
     .filter((ev) => !excludeEvents.includes(ev));
   const videoEventSet = new Set(trackedVideoEvents);
 
-  // Replay video events that fired before these listeners were attached.
   events.getEvents().forEach((event) => {
     if (event && videoEventSet.has(event.eventType)) {
       atmtdAdapter.track({ eventType: event.eventType, args: event.args });
@@ -381,7 +394,6 @@ const addVideoHandlers = (configuration = {}) => {
     }
   });
 
-  // Listen to adTime only to derive quartiles
   if (shouldTrackQuartiles(includeEvents, excludeEvents)) {
     if (events.has(AD_TIME_EVENT)) {
       const adTimeHandler = (args) => {
@@ -398,276 +410,80 @@ const addVideoHandlers = (configuration = {}) => {
   }
 };
 
-const initializeQueue = () => {
-  self.__atmtdAnalyticsQueue.push = (args) => {
-    self.qBeingUsed = true;
-    Array.prototype.push.apply(self.__atmtdAnalyticsQueue, [args]);
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-
-    if (args[0] === EVENTS.AUCTION_INIT) {
-      const timeout = parseInt(config.getConfig('bidderTimeout')) + 1500;
-      timer = setTimeout(() => {
-        self.processEvents();
-      }, timeout);
-    } else {
-      timer = setTimeout(() => {
-        self.processEvents();
-      }, 1500);
-    }
-  };
+const addGPTHandlers = () => {
+  const googletag = window.googletag || {};
+  googletag.cmd = googletag.cmd || [];
+  googletag.cmd.push(() => {
+    const pubads = typeof googletag.pubads === 'function' ? googletag.pubads() : null;
+    if (!pubads || typeof pubads.addEventListener !== 'function') return;
+    pubads.addEventListener('slotRenderEnded', (event) => {
+      mileAnalyticsBridge.push('slotRenderEnded', event);
+    });
+    pubads.addEventListener('impressionViewable', (event) => {
+      mileAnalyticsBridge.push('impressionViewable', event);
+    });
+    pubads.addEventListener('slotRequested', (event) => {
+      mileAnalyticsBridge.push('slotRequested', event);
+    });
+  });
 };
-
-// ANALYTICS ADAPTER
 
 const baseAdapter = adapter({ analyticsType: 'bundle' });
 const atmtdAdapter = Object.assign({}, baseAdapter, {
-
-  disableAnalytics() {
-    self.removeVideoHandlers();
-    baseAdapter.disableAnalytics.apply(this, arguments);
-  },
-
   track({ eventType, args }) {
-    const shouldNotPushToQueue = !self.qBeingUsed;
-    switch (eventType) {
-      case EVENTS.AUCTION_INIT:
-        if (window.atmtdAnalytics && window.atmtdAnalytics.auctionInitHandler && shouldNotPushToQueue) {
-          self.prettyLog('status', 'Aggregator loaded, initialising auction through handlers');
-          window.atmtdAnalytics.auctionInitHandler(args);
-        } else {
-          self.prettyLog('warn', 'Aggregator not loaded, initialising auction through que ...');
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case EVENTS.BID_REQUESTED:
-        if (window.atmtdAnalytics && window.atmtdAnalytics.bidRequestedHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.bidRequestedHandler(args);
-        } else {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case EVENTS.BID_REJECTED:
-        if (window.atmtdAnalytics && window.atmtdAnalytics.bidRejectedHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.bidRejectedHandler(args);
-        } else {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case EVENTS.BID_RESPONSE:
-        if (window.atmtdAnalytics && window.atmtdAnalytics.bidResponseHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.bidResponseHandler(args);
-        } else {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case EVENTS.BIDDER_DONE:
-        if (window.atmtdAnalytics && window.atmtdAnalytics.bidderDoneHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.bidderDoneHandler(args);
-        } else {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case EVENTS.BID_WON:
-        if (window.atmtdAnalytics && window.atmtdAnalytics.bidWonHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.bidWonHandler(args);
-        } else {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case EVENTS.NO_BID:
-        if (window.atmtdAnalytics && window.atmtdAnalytics.noBidHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.noBidHandler(args);
-        } else {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case EVENTS.AUCTION_DEBUG:
-        if (window.atmtdAnalytics && window.atmtdAnalytics.auctionDebugHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.auctionDebugHandler(args);
-        } else {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case EVENTS.BID_TIMEOUT:
-        if (window.atmtdAnalytics && window.atmtdAnalytics.bidderTimeoutHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.bidderTimeoutHandler(args);
-        } else {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case 'videoAuctionAdLoadAttempt':
-        if (window.atmtdAnalytics && window.atmtdAnalytics.videoAuctionAdLoadAttemptHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.videoAuctionAdLoadAttemptHandler(args);
-        } else if (!window.atmtdAnalytics || window.atmtdAnalytics.videoAuctionAdLoadAttemptHandler) {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case 'videoAuctionAdLoadQueued':
-        if (window.atmtdAnalytics && window.atmtdAnalytics.videoAuctionAdLoadQueuedHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.videoAuctionAdLoadQueuedHandler(args);
-        } else if (!window.atmtdAnalytics || window.atmtdAnalytics.videoAuctionAdLoadQueuedHandler) {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case 'videoAuctionAdLoadAbort':
-        if (window.atmtdAnalytics && window.atmtdAnalytics.videoAuctionAdLoadAbortHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.videoAuctionAdLoadAbortHandler(args);
-        } else if (!window.atmtdAnalytics || window.atmtdAnalytics.videoAuctionAdLoadAbortHandler) {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case 'videoBidImpression':
-        if (window.atmtdAnalytics && window.atmtdAnalytics.videoBidImpressionHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.videoBidImpressionHandler(args);
-        } else if (!window.atmtdAnalytics || window.atmtdAnalytics.videoBidImpressionHandler) {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case 'videoBidError':
-        if (window.atmtdAnalytics && window.atmtdAnalytics.videoBidErrorHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.videoBidErrorHandler(args);
-        } else if (!window.atmtdAnalytics || window.atmtdAnalytics.videoBidErrorHandler) {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case 'videoAdLoaded':
-        if (window.atmtdAnalytics && window.atmtdAnalytics.videoAdLoadedHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.videoAdLoadedHandler(args);
-        } else if (!window.atmtdAnalytics || window.atmtdAnalytics.videoAdLoadedHandler) {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case 'videoAdStarted':
-        resetQuartileState(args);
-        if (window.atmtdAnalytics && window.atmtdAnalytics.videoAdStartedHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.videoAdStartedHandler(args);
-        } else if (!window.atmtdAnalytics || window.atmtdAnalytics.videoAdStartedHandler) {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case 'videoAdImpression':
-        if (window.atmtdAnalytics && window.atmtdAnalytics.videoAdImpressionHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.videoAdImpressionHandler(args);
-        } else if (!window.atmtdAnalytics || window.atmtdAnalytics.videoAdImpressionHandler) {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
-      case 'videoAdSkipped':
-        if (window.atmtdAnalytics && window.atmtdAnalytics.videoAdSkippedHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.videoAdSkippedHandler(args);
-        } else if (!window.atmtdAnalytics || window.atmtdAnalytics.videoAdSkippedHandler) {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        resetQuartileState(args);
-        break;
-      case 'videoAdError':
-        if (window.atmtdAnalytics && window.atmtdAnalytics.videoAdErrorHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.videoAdErrorHandler(args);
-        } else if (!window.atmtdAnalytics || window.atmtdAnalytics.videoAdErrorHandler) {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        resetQuartileState(args);
-        break;
-      case 'videoAdComplete':
-        if (window.atmtdAnalytics && window.atmtdAnalytics.videoAdCompleteHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.videoAdCompleteHandler(args);
-        } else if (!window.atmtdAnalytics || window.atmtdAnalytics.videoAdCompleteHandler) {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        resetQuartileState(args);
-        break;
-      case AD_QUARTILE_EVENT:
-        if (window.atmtdAnalytics && window.atmtdAnalytics.videoAdQuartileHandler && shouldNotPushToQueue) {
-          window.atmtdAnalytics.videoAdQuartileHandler(args);
-        } else if (!window.atmtdAnalytics || window.atmtdAnalytics.videoAdQuartileHandler) {
-          self.prettyLog('warn', `Aggregator not loaded, pushing ${eventType} to que instead ...`);
-          self.__atmtdAnalyticsQueue.push([eventType, args]);
-        }
-        break;
+    if (eventType === getExternalVideoEventName(AD_STARTED) ||
+      eventType === getExternalVideoEventName(AD_SKIPPED) ||
+      eventType === getExternalVideoEventName(AD_ERROR) ||
+      eventType === getExternalVideoEventName(AD_COMPLETE)) {
+      resetQuartileState(args);
     }
+    mileAnalyticsBridge.push(eventType, args);
   }
 });
 
 atmtdAdapter.originEnableAnalytics = atmtdAdapter.enableAnalytics;
 
-atmtdAdapter.enableAnalytics = function (configuration) {
-  if ((configuration === undefined && typeof configuration !== 'object') || configuration.options === undefined) {
+function enableAnalyticsWrapper(configuration) {
+  if (!configuration || typeof configuration !== 'object') {
     logError('A valid configuration must be passed to the Atmtd Analytics Adapter.');
     return;
   }
 
-  const conf = configuration.options;
-
-  if (conf === undefined || typeof conf !== 'object' || conf.siteID === undefined || conf.publisherID === undefined) {
-    logError('A valid publisher ID and siteID must be passed to the Atmtd Analytics Adapter.');
-    return;
-  }
-
-  self.initializeQueue();
+  lastAnalyticsConfig = configuration;
+  adapterEnabled = true;
+  refreshBridgeConfig(configuration);
+  mileAnalyticsBridge.callOrQueueInit();
   self.addGPTHandlers();
   self.addVideoHandlers(configuration);
+  logMessage('Automatad Analytics Adapter enabled with sdk config', mileAnalyticsBridge.config);
+  atmtdAdapter.originEnableAnalytics.call(this, configurationForBaseAdapter(configuration));
+}
 
-  window.__atmtdSDKConfig = {
-    publisherID: conf.publisherID,
-    siteID: conf.siteID,
-    collectDebugMessages: conf.logDebug ? conf.logDebug : false
-  };
+atmtdAdapter.enableAnalytics = enableAnalyticsWrapper;
 
-  logMessage(`Automatad Analytics Adapter enabled with sdk config`, window.__atmtdSDKConfig);
-
-  atmtdAdapter.originEnableAnalytics(configuration);
+atmtdAdapter.disableAnalytics = function () {
+  adapterEnabled = false;
+  lastAnalyticsConfig = null;
+  self.removeVideoHandlers();
+  baseAdapter.disableAnalytics.apply(this, arguments);
+  this.enableAnalytics = enableAnalyticsWrapper;
 };
-
-/// /////////// ADAPTER REGISTRATION /////////////
 
 adapterManager.registerAnalyticsAdapter({
   adapter: atmtdAdapter,
-  code: ADAPTER_CODE
+  code: ADAPTER_CODE,
+  gvlid: GVLID
 });
 
 export var self = {
-  __atmtdAnalyticsQueue,
-  processEvents,
-  initializeQueue,
   addGPTHandlers,
   addVideoHandlers,
   removeVideoHandlers,
   prettyLog,
   sampleAdTimeToQuartile,
   resetQuartileState,
-  queuePointer,
-  retryCount,
-  isLoggingEnabled,
-  qBeingUsed,
-  qTraversalComplete
-};
-
-window.__atmtdAnalyticsGlobalObject = {
-  q: self.__atmtdAnalyticsQueue,
-  qBeingUsed: self.qBeingUsed,
-  qTraversalComplete: self.qTraversalComplete
+  isLoggingEnabled: undefined,
+  mileAnalyticsBridge
 };
 
 export default atmtdAdapter;

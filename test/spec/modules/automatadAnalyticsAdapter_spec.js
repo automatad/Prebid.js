@@ -1,13 +1,24 @@
 import * as events from 'src/events';
 import * as utils from 'src/utils.js';
 
-import spec, { self as exports } from 'modules/automatadAnalyticsAdapter.js';
+import spec, {
+  self as exports,
+  mileAnalyticsBridge,
+  GVLID
+} from 'modules/automatadAnalyticsAdapter.js';
 
+import adapterManager from 'src/adapterManager.js';
 import { EVENTS } from 'src/constants.js';
+import { config } from 'src/config.js';
 import { expect } from 'chai';
+import { getGlobal } from 'src/prebidGlobal.js';
+import { getGlobalVarName } from 'src/buildOptions.js';
+import { gdprDataHandler, gppDataHandler, uspDataHandler } from 'src/consentHandler.js';
 
 const obj = {
+  init: () => {},
   auctionInitHandler: (args) => {},
+  auctionEndHandler: (args) => {},
   bidResponseHandler: (args) => {},
   bidderDoneHandler: (args) => {},
   bidWonHandler: (args) => {},
@@ -16,6 +27,10 @@ const obj = {
   bidderTimeoutHandler: (args) => {},
   bidRequestedHandler: (args) => {},
   bidRejectedHandler: (args) => {},
+  adRenderSucceededHandler: (args) => {},
+  slotRequestedGPTHandler: (args) => {},
+  slotRenderEndedGPTHandler: (args) => {},
+  impressionViewableHandler: (args) => {},
   videoAuctionAdLoadAttemptHandler: (args) => {},
   videoAuctionAdLoadQueuedHandler: (args) => {},
   videoAuctionAdLoadAbortHandler: (args) => {},
@@ -49,20 +64,24 @@ const {
   BID_REQUESTED,
   BID_REJECTED,
   AUCTION_INIT,
+  AUCTION_END,
   BIDDER_DONE,
   BID_RESPONSE,
   BID_TIMEOUT,
   BID_WON,
-  NO_BID
+  NO_BID,
+  AD_RENDER_SUCCEEDED
 } = EVENTS;
 
+const CONFIG = {
+  provider: 'automatadAnalytics',
+  options: {}
+};
+
 const CONFIG_WITH_DEBUG = {
-  provider: 'atmtdAnalyticsAdapter',
-  options: {
-    publisherID: '230',
-    siteID: '421'
-  },
-  includeEvents: [AUCTION_DEBUG, AUCTION_INIT, BIDDER_DONE, BID_RESPONSE, BID_TIMEOUT, NO_BID, BID_WON, BID_REQUESTED, BID_REJECTED]
+  provider: 'automatadAnalytics',
+  options: {},
+  includeEvents: [AUCTION_INIT, BID_RESPONSE, BID_REJECTED, NO_BID, AUCTION_END, BID_WON, AD_RENDER_SUCCEEDED]
 };
 
 const CONFIG_WITH_VIDEO = {
@@ -75,8 +94,22 @@ const CONFIG_WITH_VIDEO = {
   ]
 };
 
+function installSdk(handlers = obj) {
+  global.window.atmtdAnalytics = { ...handlers };
+  Object.keys(global.window.atmtdAnalytics).forEach((fn) => sinon.spy(global.window.atmtdAnalytics, fn));
+}
+
 describe('Automatad Analytics Adapter', () => {
   var sandbox, clock;
+
+  function resetAdapter() {
+    mileAnalyticsBridge.reset();
+    spec.disableAnalytics();
+    global.window.atmtdAnalytics = undefined;
+    global.window.mileAnalyticsBridge = undefined;
+    exports.resetQuartileState();
+    exports.isLoggingEnabled = undefined;
+  }
 
   describe('Adapter Setup Configuration', () => {
     beforeEach(() => {
@@ -86,119 +119,114 @@ describe('Automatad Analytics Adapter', () => {
       sandbox.stub(utils, 'logError');
     });
     afterEach(() => {
+      resetAdapter();
       sandbox.restore();
     });
 
-    it('Should log error and return false if nothing is passed as the param in the enable analytics call', () => {
+    it('Should log error if nothing is passed as the param in the enable analytics call', () => {
       spec.enableAnalytics();
 
       expect(utils.logError.called).to.equal(true);
     });
 
-    it('Should log error and return false if object type is not passed as the param in the enable analytics call', () => {
+    it('Should log error if object type is not passed as the param in the enable analytics call', () => {
       spec.enableAnalytics('hello world');
 
       expect(utils.logError.called).to.equal(true);
     });
 
-    it('Should log error and return false if options is not defined in the enable analytics call', () => {
+    it('Should successfully configure the adapter when options is omitted', () => {
       spec.enableAnalytics({
-        provider: 'atmtdAnalyticsAdapter'
-      });
-
-      expect(utils.logError.called).to.equal(true);
-    });
-    it('Should log error and return false if pub id is not defined in the enable analytics call', () => {
-      spec.enableAnalytics({
-        provider: 'atmtdAnalyticsAdapter',
-        options: {
-          siteID: '230'
-        }
-      });
-
-      expect(utils.logError.called).to.equal(true);
-    });
-    it('Should log error and return false if pub id is not defined in the enable analytics call', () => {
-      spec.enableAnalytics({
-        provider: 'atmtdAnalyticsAdapter',
-        options: {
-          publisherID: '230'
-        }
-      });
-
-      expect(utils.logError.called).to.equal(true);
-    });
-    it('Should successfully configure the adapter and set global log debug messages flag to false', () => {
-      spec.enableAnalytics({
-        provider: 'atmtdAnalyticsAdapter',
-        options: {
-          publisherID: '230',
-          siteID: '421',
-          logDebug: false
-        }
+        provider: 'automatadAnalytics'
       });
       expect(utils.logError.called).to.equal(false);
       expect(utils.logMessage.called).to.equal(true);
-      spec.disableAnalytics();
+      expect(window.mileAnalyticsBridge.config.key).to.equal('adunitcode');
     });
-    it('Should successfully configure the adapter and set global log debug messages flag to true', () => {
-      sandbox.stub(exports, 'initializeQueue').callsFake(() => {});
+
+    it('Should successfully configure the adapter', () => {
       sandbox.stub(exports, 'addGPTHandlers').callsFake(() => {});
       sandbox.stub(exports, 'addVideoHandlers').callsFake(() => {});
-      const config = {
-        provider: 'atmtdAnalyticsAdapter',
-        options: {
-          publisherID: '230',
-          siteID: '410',
-          logDebug: true
-        }
-      };
-
-      spec.enableAnalytics(config);
+      spec.enableAnalytics(CONFIG);
       expect(utils.logError.called).to.equal(false);
-      expect(exports.initializeQueue.called).to.equal(true);
       expect(exports.addGPTHandlers.called).to.equal(true);
       expect(exports.addVideoHandlers.called).to.equal(true);
       expect(utils.logMessage.called).to.equal(true);
-      spec.disableAnalytics();
+    });
+
+    it('declares GVL id 1464', () => {
+      expect(GVLID).to.equal(1464);
+      expect(adapterManager.getAnalyticsAdapter('automatadAnalytics').gvlid).to.equal(1464);
     });
   });
 
-  describe('Behaviour of the adapter when the sdk has loaded', () => {
-    before(() => {
-      spec.enableAnalytics(CONFIG_WITH_DEBUG);
-
-      global.window.atmtdAnalytics = obj;
-      exports.qBeingUsed = false;
-      exports.qTraversalComplete = undefined;
-      Object.keys(obj).forEach((fn) => sandbox.spy(global.window.atmtdAnalytics, fn));
-    });
+  describe('window.mileAnalyticsBridge.config', () => {
     beforeEach(() => {
       sandbox = sinon.createSandbox();
       sandbox.stub(events, 'getEvents').returns([]);
       sandbox.stub(utils, 'logMessage');
       sandbox.stub(utils, 'logError');
+      sandbox.stub(gdprDataHandler, 'getConsentData').returns({ gdprApplies: false });
+      sandbox.stub(uspDataHandler, 'getConsentData').returns('1YNN');
+      sandbox.stub(gppDataHandler, 'getConsentData').returns({ gppString: 'gpp' });
     });
     afterEach(() => {
+      resetAdapter();
       sandbox.restore();
     });
-    after(() => {
-      const handlers = global.window.atmtdAnalytics;
-      Object.keys(handlers).forEach((handler) => global.window.atmtdAnalytics[handler].resetHistory());
-      global.window.atmtdAnalytics = undefined;
-      spec.disableAnalytics();
-      exports.qBeingUsed = false;
-      exports.qTraversalComplete = undefined;
+
+    it('publishes version, global name, storage, consent, and default key', () => {
+      spec.enableAnalytics(CONFIG);
+      const published = window.mileAnalyticsBridge.config;
+      expect(published).to.equal(mileAnalyticsBridge.config);
+      expect(published.key).to.equal('adunitcode');
+      expect(published.prebid.version).to.equal(getGlobal().version);
+      expect(published.prebid.globalName).to.equal(getGlobalVarName());
+      expect(published.prebid.global).to.equal(getGlobal());
+      expect(published.storage).to.have.property('deviceAccess');
+      expect(published.storage).to.have.property('accessDevice');
+      expect(published.consent.reportAnalytics).to.be.a('boolean');
+      expect(published.consent.gdpr).to.deep.equal({ gdprApplies: false });
+      expect(published.consent.usp).to.equal('1YNN');
+      expect(published.consent.gpp).to.deep.equal({ gppString: 'gpp' });
+      expect(published.consent).to.have.property('purpose1');
+      expect(published.consent).to.have.property('purpose7');
+    });
+
+    it('stores key gpid when that option is passed', () => {
+      spec.enableAnalytics({
+        provider: 'automatadAnalytics',
+        options: { key: 'gpid' }
+      });
+      expect(window.mileAnalyticsBridge.config.key).to.equal('gpid');
+    });
+
+    it('stores key adunitcode for any other option value', () => {
+      spec.enableAnalytics({
+        provider: 'automatadAnalytics',
+        options: { key: 'other' }
+      });
+      expect(window.mileAnalyticsBridge.config.key).to.equal('adunitcode');
+    });
+  });
+
+  describe('Behaviour of the adapter when the sdk has loaded', () => {
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      sandbox.stub(events, 'getEvents').returns([]);
+      sandbox.stub(utils, 'logMessage');
+      sandbox.stub(utils, 'logError');
+      installSdk();
+      spec.enableAnalytics(CONFIG_WITH_DEBUG);
+    });
+    afterEach(() => {
+      resetAdapter();
+      sandbox.restore();
     });
 
     it('Should call the auctionInitHandler when the auction init event is fired', () => {
       events.emit(AUCTION_INIT, { type: AUCTION_INIT });
       expect(global.window.atmtdAnalytics.auctionInitHandler.called).to.equal(true);
-    });
-
-    it('Should call the bidRequested when the bidRequested event is fired', () => {
-      events.emit(BID_REQUESTED, { type: BID_REQUESTED });
-      expect(global.window.atmtdAnalytics.bidRequestedHandler.called).to.equal(true);
     });
 
     it('Should call the bidRejected when the bidRejected event is fired', () => {
@@ -211,11 +239,6 @@ describe('Automatad Analytics Adapter', () => {
       expect(global.window.atmtdAnalytics.bidResponseHandler.called).to.equal(true);
     });
 
-    it('Should call the bidderDoneHandler when the bidderDone event is fired', () => {
-      events.emit(BIDDER_DONE, { type: BIDDER_DONE });
-      expect(global.window.atmtdAnalytics.bidderDoneHandler.called).to.equal(true);
-    });
-
     it('Should call the bidWonHandler when the bidWon event is fired', () => {
       events.emit(BID_WON, { type: BID_WON });
       expect(global.window.atmtdAnalytics.bidWonHandler.called).to.equal(true);
@@ -226,14 +249,41 @@ describe('Automatad Analytics Adapter', () => {
       expect(global.window.atmtdAnalytics.noBidHandler.called).to.equal(true);
     });
 
-    it('Should call the bidTimeoutHandler when the bidTimeout event is fired', () => {
-      events.emit(BID_TIMEOUT, { type: BID_TIMEOUT });
-      expect(global.window.atmtdAnalytics.bidderTimeoutHandler.called).to.equal(true);
+    it('Should call the auctionEndHandler when the auctionEnd event is fired', () => {
+      events.emit(AUCTION_END, { type: AUCTION_END });
+      expect(global.window.atmtdAnalytics.auctionEndHandler.calledOnce).to.equal(true);
     });
 
-    it('Should call the auctionDebugHandler when the auctionDebug event is fired', () => {
+    it('Should call the adRenderSucceededHandler when the adRenderSucceeded event is fired', () => {
+      events.emit(AD_RENDER_SUCCEEDED, { type: AD_RENDER_SUCCEEDED });
+      expect(global.window.atmtdAnalytics.adRenderSucceededHandler.called).to.equal(true);
+    });
+
+    it('does not forward base-adapter events outside the allowlist', () => {
+      events.emit(BID_REQUESTED, { type: BID_REQUESTED });
+      events.emit(BIDDER_DONE, { type: BIDDER_DONE });
+      events.emit(BID_TIMEOUT, { type: BID_TIMEOUT });
       events.emit(AUCTION_DEBUG, { type: AUCTION_DEBUG });
-      expect(global.window.atmtdAnalytics.auctionDebugHandler.called).to.equal(true);
+      expect(global.window.atmtdAnalytics.bidRequestedHandler.called).to.equal(false);
+      expect(global.window.atmtdAnalytics.bidderDoneHandler.called).to.equal(false);
+      expect(global.window.atmtdAnalytics.bidderTimeoutHandler.called).to.equal(false);
+      expect(global.window.atmtdAnalytics.auctionDebugHandler.called).to.equal(false);
+      expect(mileAnalyticsBridge.events).to.have.lengthOf(0);
+    });
+
+    it('keeps only the allowlist when includeEvents names other base events', () => {
+      spec.disableAnalytics();
+      mileAnalyticsBridge.reset();
+      spec.enableAnalytics({
+        provider: 'automatadAnalytics',
+        includeEvents: [BID_REQUESTED, AUCTION_INIT, NO_BID]
+      });
+      events.emit(BID_REQUESTED, { type: BID_REQUESTED });
+      events.emit(NO_BID, { type: NO_BID });
+      events.emit(AUCTION_INIT, { type: AUCTION_INIT });
+      expect(global.window.atmtdAnalytics.bidRequestedHandler.called).to.equal(false);
+      expect(global.window.atmtdAnalytics.noBidHandler.calledOnce).to.equal(true);
+      expect(global.window.atmtdAnalytics.auctionInitHandler.calledOnce).to.equal(true);
     });
 
     VIDEO_EVENTS.forEach(([eventType, handler]) => {
@@ -242,543 +292,339 @@ describe('Automatad Analytics Adapter', () => {
         expect(global.window.atmtdAnalytics[handler].called).to.equal(true);
       });
     });
+
+    it('calls init and leaves the queue empty when the SDK is already loaded', () => {
+      expect(global.window.atmtdAnalytics.init.calledOnce).to.equal(true);
+      expect(mileAnalyticsBridge.initCalled).to.equal(true);
+      expect(mileAnalyticsBridge.events).to.have.lengthOf(0);
+      expect(mileAnalyticsBridge.timeout).to.equal(null);
+    });
+
+    it('is idle when the SDK handles events immediately', () => {
+      spec.track({ eventType: BID_RESPONSE, args: { type: BID_RESPONSE } });
+      expect(mileAnalyticsBridge.idle).to.equal(true);
+      expect(mileAnalyticsBridge.busy).to.equal(false);
+      expect(mileAnalyticsBridge.events).to.have.lengthOf(0);
+    });
   });
 
   describe('Behaviour of the adapter when the SDK has not loaded', () => {
-    before(() => {
-      spec.enableAnalytics(CONFIG_WITH_DEBUG);
-    });
     beforeEach(() => {
       sandbox = sinon.createSandbox();
       sandbox.stub(events, 'getEvents').returns([]);
       sandbox.stub(utils, 'logMessage');
       sandbox.stub(utils, 'logError');
-
       global.window.atmtdAnalytics = undefined;
-      exports.__atmtdAnalyticsQueue.length = 0;
-      sandbox.stub(exports.__atmtdAnalyticsQueue, 'push').callsFake((args) => {
-        Array.prototype.push.apply(exports.__atmtdAnalyticsQueue, [args]);
-      });
+      spec.enableAnalytics(CONFIG_WITH_DEBUG);
     });
     afterEach(() => {
+      resetAdapter();
       sandbox.restore();
     });
-    after(() => {
-      spec.disableAnalytics();
+
+    function expectQueued(eventType) {
+      expect(mileAnalyticsBridge.events).to.be.an('array').to.have.lengthOf(2);
+      expect(mileAnalyticsBridge.events[0]).to.deep.equal(['init']);
+      expect(mileAnalyticsBridge.events[1]).to.have.lengthOf(2);
+      expect(mileAnalyticsBridge.events[1][0]).to.equal(eventType);
+      expect(mileAnalyticsBridge.events[1][1].type).to.equal(eventType);
+      expect(mileAnalyticsBridge.busy).to.equal(true);
+      expect(mileAnalyticsBridge.idle).to.equal(false);
+    }
+
+    it('queues init first and does not start a flush timer', () => {
+      expect(mileAnalyticsBridge.events).to.deep.equal([['init']]);
+      expect(mileAnalyticsBridge.timeout).to.equal(null);
+      expect(mileAnalyticsBridge.initCalled).to.equal(false);
     });
 
-    it('Should push to the que when the auctionInit event is fired', () => {
+    it('Should queue when the auctionInit event is fired', () => {
       events.emit(AUCTION_INIT, { type: AUCTION_INIT });
-      expect(exports.__atmtdAnalyticsQueue.push.called).to.equal(true);
-      expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(1);
-      expect(exports.__atmtdAnalyticsQueue[0]).to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue[0][0]).to.equal(AUCTION_INIT);
-      expect(exports.__atmtdAnalyticsQueue[0][1].type).to.equal(AUCTION_INIT);
+      expectQueued(AUCTION_INIT);
     });
 
-    it('Should push to the que when the bidResponse event is fired', () => {
+    it('Should queue when the bidResponse event is fired', () => {
       events.emit(BID_RESPONSE, { type: BID_RESPONSE });
-      expect(exports.__atmtdAnalyticsQueue.push.called).to.equal(true);
-      expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(1);
-      expect(exports.__atmtdAnalyticsQueue[0]).to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue[0][0]).to.equal(BID_RESPONSE);
-      expect(exports.__atmtdAnalyticsQueue[0][1].type).to.equal(BID_RESPONSE);
+      expectQueued(BID_RESPONSE);
     });
 
-    it('Should push to the que when the bidRequested event is fired', () => {
-      events.emit(BID_REQUESTED, { type: BID_REQUESTED });
-      expect(exports.__atmtdAnalyticsQueue.push.called).to.equal(true);
-      expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(1);
-      expect(exports.__atmtdAnalyticsQueue[0]).to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue[0][0]).to.equal(BID_REQUESTED);
-      expect(exports.__atmtdAnalyticsQueue[0][1].type).to.equal(BID_REQUESTED);
-    });
-
-    it('Should push to the que when the bidRejected event is fired', () => {
+    it('Should queue when the bidRejected event is fired', () => {
       events.emit(BID_REJECTED, { type: BID_REJECTED });
-      expect(exports.__atmtdAnalyticsQueue.push.called).to.equal(true);
-      expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(1);
-      expect(exports.__atmtdAnalyticsQueue[0]).to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue[0][0]).to.equal(BID_REJECTED);
-      expect(exports.__atmtdAnalyticsQueue[0][1].type).to.equal(BID_REJECTED);
+      expectQueued(BID_REJECTED);
     });
 
-    it('Should push to the que when the bidderDone event is fired', () => {
-      events.emit(BIDDER_DONE, { type: BIDDER_DONE });
-      expect(exports.__atmtdAnalyticsQueue.push.called).to.equal(true);
-      expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(1);
-      expect(exports.__atmtdAnalyticsQueue[0]).to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue[0][0]).to.equal(BIDDER_DONE);
-      expect(exports.__atmtdAnalyticsQueue[0][1].type).to.equal(BIDDER_DONE);
-    });
-
-    it('Should push to the que when the bidWon event is fired', () => {
+    it('Should queue when the bidWon event is fired', () => {
       events.emit(BID_WON, { type: BID_WON });
-      expect(exports.__atmtdAnalyticsQueue.push.called).to.equal(true);
-      expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(1);
-      expect(exports.__atmtdAnalyticsQueue[0]).to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue[0][0]).to.equal(BID_WON);
-      expect(exports.__atmtdAnalyticsQueue[0][1].type).to.equal(BID_WON);
+      expectQueued(BID_WON);
     });
 
-    it('Should push to the que when the noBid event is fired', () => {
+    it('Should queue when the noBid event is fired', () => {
       events.emit(NO_BID, { type: NO_BID });
-      expect(exports.__atmtdAnalyticsQueue.push.called).to.equal(true);
-      expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(1);
-      expect(exports.__atmtdAnalyticsQueue[0]).to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue[0][0]).to.equal(NO_BID);
-      expect(exports.__atmtdAnalyticsQueue[0][1].type).to.equal(NO_BID);
+      expectQueued(NO_BID);
     });
 
-    it('Should push to the que when the auctionDebug is fired', () => {
-      events.emit(AUCTION_DEBUG, { type: AUCTION_DEBUG });
-      expect(exports.__atmtdAnalyticsQueue.push.called).to.equal(true);
-      expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(1);
-      expect(exports.__atmtdAnalyticsQueue[0]).to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue[0][0]).to.equal(AUCTION_DEBUG);
-      expect(exports.__atmtdAnalyticsQueue[0][1].type).to.equal(AUCTION_DEBUG);
+    it('Should queue when the auctionEnd event is fired', () => {
+      events.emit(AUCTION_END, { type: AUCTION_END });
+      expectQueued(AUCTION_END);
     });
 
-    it('Should push to the que when the bidderTimeout event is fired', () => {
+    it('Should queue when the adRenderSucceeded event is fired', () => {
+      events.emit(AD_RENDER_SUCCEEDED, { type: AD_RENDER_SUCCEEDED });
+      expectQueued(AD_RENDER_SUCCEEDED);
+    });
+
+    it('does not queue base-adapter events outside the allowlist', () => {
+      events.emit(BID_REQUESTED, { type: BID_REQUESTED });
+      events.emit(BIDDER_DONE, { type: BIDDER_DONE });
       events.emit(BID_TIMEOUT, { type: BID_TIMEOUT });
-      expect(exports.__atmtdAnalyticsQueue.push.called).to.equal(true);
-      expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(1);
-      expect(exports.__atmtdAnalyticsQueue[0]).to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue[0][0]).to.equal(BID_TIMEOUT);
-      expect(exports.__atmtdAnalyticsQueue[0][1].type).to.equal(BID_TIMEOUT);
+      events.emit(AUCTION_DEBUG, { type: AUCTION_DEBUG });
+      expect(mileAnalyticsBridge.events).to.deep.equal([['init']]);
+      expect(mileAnalyticsBridge.timeout).to.equal(null);
+    });
+
+    it('queues only the allowlist when includeEvents is omitted', () => {
+      spec.disableAnalytics();
+      mileAnalyticsBridge.reset();
+      spec.enableAnalytics(CONFIG);
+      events.emit(BID_REQUESTED, { type: BID_REQUESTED });
+      events.emit(AUCTION_END, { type: AUCTION_END });
+      expect(mileAnalyticsBridge.events.map((entry) => entry[0])).to.deep.equal(['init', AUCTION_END]);
     });
 
     VIDEO_EVENTS.forEach(([eventType]) => {
-      it(`Should push to the que when the ${eventType} event is tracked`, () => {
+      it(`Should queue when the ${eventType} event is tracked`, () => {
         spec.track({ eventType, args: { type: eventType } });
-        expect(exports.__atmtdAnalyticsQueue.push.called).to.equal(true);
-        expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(1);
-        expect(exports.__atmtdAnalyticsQueue[0]).to.have.lengthOf(2);
-        expect(exports.__atmtdAnalyticsQueue[0][0]).to.equal(eventType);
-        expect(exports.__atmtdAnalyticsQueue[0][1].type).to.equal(eventType);
+        expectQueued(eventType);
       });
     });
   });
 
   describe('Behaviour of the adapter when the SDK has loaded midway', () => {
-    before(() => {
-      spec.enableAnalytics(CONFIG_WITH_DEBUG);
-    });
-    beforeEach(() => {
-      sandbox = sinon.createSandbox();
-
-      global.window.atmtdAnalytics = undefined;
-
-      exports.qBeingUsed = undefined;
-      exports.qTraversalComplete = undefined;
-      exports.queuePointer = 0;
-      exports.retryCount = 0;
-      exports.__atmtdAnalyticsQueue.length = 0;
-
-      clock = sandbox.useFakeTimers({ shouldClearNativeTimers: true });
-
-      sandbox.spy(exports.__atmtdAnalyticsQueue, 'push');
-    });
-    afterEach(() => {
-      sandbox.restore();
-    });
-    after(() => {
-      spec.disableAnalytics();
-    });
-
-    it('Should push to the que when the auctionInit event is fired and push to the que even after SDK has loaded after auctionInit event', () => {
-      events.emit(BID_RESPONSE, { type: BID_RESPONSE });
-      expect(exports.__atmtdAnalyticsQueue.push.called).to.equal(true);
-      expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(1);
-      expect(exports.__atmtdAnalyticsQueue[0]).to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue[0][0]).to.equal(BID_RESPONSE);
-      expect(exports.__atmtdAnalyticsQueue[0][1].type).to.equal(BID_RESPONSE);
-      expect(exports.qBeingUsed).to.equal(true);
-      expect(exports.qTraversalComplete).to.equal(undefined);
-      global.window.atmtdAnalytics = obj;
-      events.emit(BID_RESPONSE, { type: BID_RESPONSE });
-      expect(exports.__atmtdAnalyticsQueue.push.calledTwice).to.equal(true);
-      expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue[1]).to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue[1][0]).to.equal(BID_RESPONSE);
-      expect(exports.__atmtdAnalyticsQueue[1][1].type).to.equal(BID_RESPONSE);
-      expect(exports.qBeingUsed).to.equal(true);
-      expect(exports.qTraversalComplete).to.equal(undefined);
-    });
-
-    it('Should push to the que when the auctionInit event is fired and push to the analytics adapter handler after the que is processed', () => {
-      expect(exports.qBeingUsed).to.equal(undefined);
-      events.emit(AUCTION_INIT, { type: AUCTION_INIT });
-      global.window.atmtdAnalytics = { ...obj };
-      const handlers = global.window.atmtdAnalytics;
-      Object.keys(handlers).forEach((handler) => global.window.atmtdAnalytics[handler].resetHistory());
-      expect(exports.__atmtdAnalyticsQueue.push.called).to.equal(true);
-      expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(1);
-      expect(exports.__atmtdAnalyticsQueue[0]).to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue[0][0]).to.equal(AUCTION_INIT);
-      expect(exports.__atmtdAnalyticsQueue[0][1].type).to.equal(AUCTION_INIT);
-      expect(exports.qBeingUsed).to.equal(true);
-      expect(exports.qTraversalComplete).to.equal(undefined);
-      expect(global.window.atmtdAnalytics.auctionInitHandler.callCount).to.equal(0);
-      clock.tick(2000);
-      expect(exports.qBeingUsed).to.equal(true);
-      expect(exports.qTraversalComplete).to.equal(undefined);
-      events.emit(NO_BID, { type: NO_BID });
-      expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue.push.calledTwice).to.equal(true);
-      clock.tick(1500);
-      expect(exports.qBeingUsed).to.equal(false);
-      expect(exports.qTraversalComplete).to.equal(true);
-      events.emit(BID_RESPONSE, { type: BID_RESPONSE });
-      expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(2);
-      expect(exports.__atmtdAnalyticsQueue.push.calledTwice).to.equal(true);
-      expect(exports.__atmtdAnalyticsQueue.push.calledThrice).to.equal(false);
-      expect(global.window.atmtdAnalytics.auctionInitHandler.calledOnce).to.equal(true);
-      expect(global.window.atmtdAnalytics.noBidHandler.calledOnce).to.equal(true);
-      expect(global.window.atmtdAnalytics.bidResponseHandler.calledOnce).to.equal(true);
-    });
-  });
-
-  describe('Process Events from Que when SDK still has not loaded', () => {
-    before(() => {
-      spec.enableAnalytics({
-        provider: 'atmtdAnalyticsAdapter',
-        options: {
-          publisherID: '230',
-          siteID: '421'
-        }
-      });
-      global.window.atmtdAnalytics = undefined;
-
-      sandbox.stub(exports.__atmtdAnalyticsQueue, 'push').callsFake((args) => {
-        Array.prototype.push.apply(exports.__atmtdAnalyticsQueue, [args]);
-      });
-      exports.queuePointer = 0;
-      exports.retryCount = 0;
-    });
-    beforeEach(() => {
-      sandbox = sinon.createSandbox();
-      sandbox.stub(events, 'getEvents').returns([]);
-      sandbox.spy(exports, 'prettyLog');
-      sandbox.spy(exports, 'processEvents');
-
-      clock = sandbox.useFakeTimers({ shouldClearNativeTimers: true });
-      exports.__atmtdAnalyticsQueue.length = 0;
-    });
-    afterEach(() => {
-      sandbox.restore();
-      exports.queuePointer = 0;
-      exports.retryCount = 0;
-      spec.disableAnalytics();
-    });
-
-    it('Should retry processing auctionInit in certain intervals', () => {
-      expect(exports.queuePointer).to.equal(0);
-      expect(exports.retryCount).to.equal(0);
-      const que = [[AUCTION_INIT, { type: AUCTION_INIT }]];
-      exports.__atmtdAnalyticsQueue.push(que[0]);
-      exports.processEvents();
-      expect(exports.prettyLog.getCall(0).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(0).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 1`);
-      expect(exports.prettyLog.getCall(1).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(1).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 1500ms ...`);
-      clock.tick(1510);
-      expect(exports.prettyLog.getCall(2).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(2).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 2`);
-      expect(exports.prettyLog.getCall(3).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(3).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 3000ms ...`);
-      clock.tick(3010);
-      expect(exports.prettyLog.getCall(4).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(4).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 3`);
-      expect(exports.prettyLog.getCall(5).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(5).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 5000ms ...`);
-      clock.tick(5010);
-      expect(exports.prettyLog.getCall(6).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(6).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 4`);
-      expect(exports.prettyLog.getCall(7).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(7).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 10000ms ...`);
-      clock.tick(10010);
-      expect(exports.prettyLog.getCall(8).args[0]).to.equal('error');
-      expect(exports.prettyLog.getCall(8).args[1]).to.equal(`Aggregator still hasn't loaded. Processing que stopped`);
-      expect(exports.queuePointer).to.equal(0);
-      expect(exports.processEvents.callCount).to.equal(5);
-    });
-
-    it('Should retry processing slotRenderEnded in certain intervals', () => {
-      expect(exports.queuePointer).to.equal(0);
-      expect(exports.retryCount).to.equal(0);
-      const que = [['slotRenderEnded', { type: 'slotRenderEnded' }]];
-      exports.__atmtdAnalyticsQueue.push(que[0]);
-      exports.processEvents();
-      expect(exports.prettyLog.getCall(0).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(0).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 1`);
-      expect(exports.prettyLog.getCall(1).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(1).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 1500ms ...`);
-      clock.tick(1510);
-      expect(exports.prettyLog.getCall(2).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(2).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 2`);
-      expect(exports.prettyLog.getCall(3).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(3).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 3000ms ...`);
-      clock.tick(3010);
-      expect(exports.prettyLog.getCall(4).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(4).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 3`);
-      expect(exports.prettyLog.getCall(5).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(5).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 5000ms ...`);
-      clock.tick(5010);
-      expect(exports.prettyLog.getCall(6).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(6).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 4`);
-      expect(exports.prettyLog.getCall(7).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(7).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 10000ms ...`);
-      clock.tick(10010);
-      expect(exports.prettyLog.getCall(8).args[0]).to.equal('error');
-      expect(exports.prettyLog.getCall(8).args[1]).to.equal(`Aggregator still hasn't loaded. Processing que stopped`);
-      expect(exports.queuePointer).to.equal(0);
-      expect(exports.processEvents.callCount).to.equal(5);
-    });
-
-    it('Should retry processing impressionViewable in certain intervals', () => {
-      expect(exports.queuePointer).to.equal(0);
-      expect(exports.retryCount).to.equal(0);
-      const que = [['impressionViewable', { type: 'impressionViewable' }]];
-      exports.__atmtdAnalyticsQueue.push(que[0]);
-      exports.processEvents();
-      expect(exports.prettyLog.getCall(0).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(0).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 1`);
-      expect(exports.prettyLog.getCall(1).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(1).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 1500ms ...`);
-      clock.tick(1510);
-      expect(exports.prettyLog.getCall(2).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(2).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 2`);
-      expect(exports.prettyLog.getCall(3).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(3).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 3000ms ...`);
-      clock.tick(3010);
-      expect(exports.prettyLog.getCall(4).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(4).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 3`);
-      expect(exports.prettyLog.getCall(5).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(5).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 5000ms ...`);
-      clock.tick(5010);
-      expect(exports.prettyLog.getCall(6).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(6).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 4`);
-      expect(exports.prettyLog.getCall(7).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(7).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 10000ms ...`);
-      clock.tick(10010);
-      expect(exports.prettyLog.getCall(8).args[0]).to.equal('error');
-      expect(exports.prettyLog.getCall(8).args[1]).to.equal(`Aggregator still hasn't loaded. Processing que stopped`);
-      expect(exports.queuePointer).to.equal(0);
-      expect(exports.processEvents.callCount).to.equal(5);
-    });
-
-    it('Should retry processing videoAdStarted in certain intervals', () => {
-      expect(exports.queuePointer).to.equal(0);
-      expect(exports.retryCount).to.equal(0);
-      const que = [['videoAdStarted', { type: 'videoAdStarted' }]];
-      exports.__atmtdAnalyticsQueue.push(que[0]);
-      exports.processEvents();
-      expect(exports.prettyLog.getCall(0).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(0).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 1`);
-      expect(exports.prettyLog.getCall(1).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(1).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 1500ms ...`);
-      clock.tick(1510);
-      expect(exports.prettyLog.getCall(2).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(2).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 2`);
-      expect(exports.prettyLog.getCall(3).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(3).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 3000ms ...`);
-      clock.tick(3010);
-      expect(exports.prettyLog.getCall(4).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(4).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 3`);
-      expect(exports.prettyLog.getCall(5).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(5).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 5000ms ...`);
-      clock.tick(5010);
-      expect(exports.prettyLog.getCall(6).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(6).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 4`);
-      expect(exports.prettyLog.getCall(7).args[0]).to.equal('warn');
-      expect(exports.prettyLog.getCall(7).args[1]).to.equal(`Adapter failed to process event as aggregator has not loaded. Retrying in 10000ms ...`);
-      clock.tick(10010);
-      expect(exports.prettyLog.getCall(8).args[0]).to.equal('error');
-      expect(exports.prettyLog.getCall(8).args[1]).to.equal(`Aggregator still hasn't loaded. Processing que stopped`);
-      expect(exports.queuePointer).to.equal(0);
-      expect(exports.processEvents.callCount).to.equal(5);
-    });
-  });
-
-  describe('Process Events from Que when SDK is loaded without video handlers', () => {
-    before(() => {
-      spec.enableAnalytics({
-        provider: 'atmtdAnalyticsAdapter',
-        options: {
-          publisherID: '230',
-          siteID: '421'
-        }
-      });
-      global.window.atmtdAnalytics = {
-        auctionInitHandler: (args) => {}
-      };
-      exports.retryCount = 0;
-      exports.queuePointer = 0;
-      exports.__atmtdAnalyticsQueue = [
-        ['videoAdStarted', { type: 'videoAdStarted' }]
-      ];
-    });
-    beforeEach(() => {
-      sandbox = sinon.createSandbox();
-      sandbox.stub(events, 'getEvents').returns([]);
-      sandbox.spy(exports, 'prettyLog');
-      sandbox.spy(exports, 'processEvents');
-    });
-    afterEach(() => {
-      sandbox.restore();
-    });
-    after(() => {
-      global.window.atmtdAnalytics = undefined;
-      spec.disableAnalytics();
-    });
-
-    it('Should skip unimplemented video events without retrying', () => {
-      exports.processEvents();
-      expect(exports.retryCount).to.equal(0);
-      expect(exports.processEvents.callCount).to.equal(1);
-      expect(exports.queuePointer).to.equal(exports.__atmtdAnalyticsQueue.length);
-      expect(exports.qBeingUsed).to.equal(false);
-      expect(exports.qTraversalComplete).to.equal(true);
-    });
-  });
-
-  describe('Process Events from Que when SDK has loaded', () => {
-    before(() => {
-      spec.enableAnalytics({
-        provider: 'atmtdAnalyticsAdapter',
-        options: {
-          publisherID: '230',
-          siteID: '421'
-        }
-      });
-      sandbox = sinon.createSandbox();
-      const obj = {
-        auctionInitHandler: (args) => {},
-        bidResponseHandler: (args) => {},
-        bidderDoneHandler: (args) => {},
-        bidWonHandler: (args) => {},
-        noBidHandler: (args) => {},
-        auctionDebugHandler: (args) => {},
-        bidderTimeoutHandler: (args) => {},
-        impressionViewableHandler: (args) => {},
-        slotRenderEndedGPTHandler: (args) => {},
-        bidRequestedHandler: (args) => {},
-        bidRejectedHandler: (args) => {},
-        videoAuctionAdLoadAttemptHandler: (args) => {},
-        videoAuctionAdLoadQueuedHandler: (args) => {},
-        videoAuctionAdLoadAbortHandler: (args) => {},
-        videoBidImpressionHandler: (args) => {},
-        videoBidErrorHandler: (args) => {},
-        videoAdLoadedHandler: (args) => {},
-        videoAdStartedHandler: (args) => {},
-        videoAdImpressionHandler: (args) => {},
-        videoAdSkippedHandler: (args) => {},
-        videoAdErrorHandler: (args) => {},
-        videoAdCompleteHandler: (args) => {},
-        videoAdQuartileHandler: (args) => {}
-      };
-
-      global.window.atmtdAnalytics = obj;
-
-      Object.keys(obj).forEach((fn) => sandbox.spy(global.window.atmtdAnalytics, fn));
-      sandbox.stub(events, 'getEvents').returns([]);
-      sandbox.spy(exports, 'prettyLog');
-      exports.retryCount = 0;
-      exports.queuePointer = 0;
-      exports.__atmtdAnalyticsQueue = [
-        [AUCTION_INIT, { type: AUCTION_INIT }],
-        [BID_RESPONSE, { type: BID_RESPONSE }],
-        [BID_REQUESTED, { type: BID_REQUESTED }],
-        [BID_REJECTED, { type: BID_REJECTED }],
-        [NO_BID, { type: NO_BID }],
-        [BID_WON, { type: BID_WON }],
-        [BIDDER_DONE, { type: BIDDER_DONE }],
-        [AUCTION_DEBUG, { type: AUCTION_DEBUG }],
-        [BID_TIMEOUT, { type: BID_TIMEOUT }],
-        ['slotRenderEnded', { type: 'slotRenderEnded' }],
-        ['impressionViewable', { type: 'impressionViewable' }],
-        ...VIDEO_EVENTS.map(([eventType]) => [eventType, { type: eventType }])
-      ];
-    });
-    afterEach(() => {
-      sandbox.restore();
-    });
-    after(() => {
-      spec.disableAnalytics();
-    });
-
-    it('Should make calls to appropriate SDK event handlers', () => {
-      exports.processEvents();
-      expect(exports.prettyLog.getCall(0).args[0]).to.equal('status');
-      expect(exports.prettyLog.getCall(0).args[1]).to.equal(`Que has been inactive for a while. Adapter starting to process que now... Trial Count = 1`);
-      expect(exports.retryCount).to.equal(0);
-      expect(exports.prettyLog.callCount).to.equal(1);
-      expect(exports.queuePointer).to.equal(exports.__atmtdAnalyticsQueue.length);
-      expect(global.window.atmtdAnalytics.auctionInitHandler.calledOnce).to.equal(true);
-      expect(global.window.atmtdAnalytics.bidResponseHandler.calledOnce).to.equal(true);
-      expect(global.window.atmtdAnalytics.bidRejectedHandler.calledOnce).to.equal(true);
-      expect(global.window.atmtdAnalytics.bidRequestedHandler.calledOnce).to.equal(true);
-      expect(global.window.atmtdAnalytics.noBidHandler.calledOnce).to.equal(true);
-      expect(global.window.atmtdAnalytics.bidWonHandler.calledOnce).to.equal(true);
-      expect(global.window.atmtdAnalytics.auctionDebugHandler.calledOnce).to.equal(true);
-      expect(global.window.atmtdAnalytics.bidderTimeoutHandler.calledOnce).to.equal(true);
-      expect(global.window.atmtdAnalytics.bidderDoneHandler.calledOnce).to.equal(true);
-      expect(global.window.atmtdAnalytics.slotRenderEndedGPTHandler.calledOnce).to.equal(true);
-      expect(global.window.atmtdAnalytics.impressionViewableHandler.calledOnce).to.equal(true);
-      VIDEO_EVENTS.forEach(([, handler]) => {
-        expect(global.window.atmtdAnalytics[handler].calledOnce).to.equal(true);
-      });
-    });
-  });
-
-  describe('Behaviour of the adapter when a video handler is not implemented but the SDK is loaded', () => {
-    before(() => {
-      spec.enableAnalytics(CONFIG_WITH_DEBUG);
-    });
     beforeEach(() => {
       sandbox = sinon.createSandbox();
       sandbox.stub(events, 'getEvents').returns([]);
       sandbox.stub(utils, 'logMessage');
       sandbox.stub(utils, 'logError');
-
-      global.window.atmtdAnalytics = {
-        auctionInitHandler: (args) => {},
-        bidResponseHandler: (args) => {},
-        bidderDoneHandler: (args) => {},
-        bidWonHandler: (args) => {},
-        noBidHandler: (args) => {},
-        auctionDebugHandler: (args) => {},
-        bidderTimeoutHandler: (args) => {},
-        bidRequestedHandler: (args) => {},
-        bidRejectedHandler: (args) => {}
-      };
-      exports.qBeingUsed = false;
-      exports.__atmtdAnalyticsQueue.length = 0;
-      sandbox.stub(exports.__atmtdAnalyticsQueue, 'push').callsFake((args) => {
-        Array.prototype.push.apply(exports.__atmtdAnalyticsQueue, [args]);
-      });
+      sandbox.stub(config, 'getConfig').callThrough();
+      config.getConfig.withArgs('bidderTimeout').returns(0);
+      clock = sandbox.useFakeTimers({ shouldClearNativeTimers: true });
+      global.window.atmtdAnalytics = undefined;
+      spec.enableAnalytics(CONFIG_WITH_DEBUG);
     });
     afterEach(() => {
+      resetAdapter();
       sandbox.restore();
     });
-    after(() => {
+
+    it('Should queue after SDK load while a flush is still pending', () => {
+      events.emit(BID_RESPONSE, { type: BID_RESPONSE });
+      expect(mileAnalyticsBridge.events.map((entry) => entry[0])).to.deep.equal(['init', BID_RESPONSE]);
+      expect(mileAnalyticsBridge.busy).to.equal(true);
+      installSdk();
+      events.emit(BID_RESPONSE, { type: BID_RESPONSE });
+      expect(mileAnalyticsBridge.events).to.have.lengthOf(3);
+      expect(mileAnalyticsBridge.busy).to.equal(true);
+    });
+
+    it('calls queued init before the auction handler', () => {
+      events.emit(AUCTION_INIT, { type: AUCTION_INIT });
+      const order = [];
+      global.window.atmtdAnalytics = {
+        init: () => order.push('init'),
+        auctionInitHandler: () => order.push('auction')
+      };
+      mileAnalyticsBridge.flush();
+      expect(order).to.deep.equal(['init', 'auction']);
+      expect(mileAnalyticsBridge.idle).to.equal(true);
+    });
+
+    it('Should deliver the queued events once the flush timer fires, then call handlers directly', () => {
+      events.emit(AUCTION_INIT, { type: AUCTION_INIT });
+      installSdk();
+      expect(global.window.atmtdAnalytics.auctionInitHandler.callCount).to.equal(0);
+      clock.tick(2000);
+      expect(mileAnalyticsBridge.idle).to.equal(true);
+      events.emit(BID_REJECTED, { type: BID_REJECTED });
+      expect(mileAnalyticsBridge.events).to.have.lengthOf(0);
+      events.emit(BID_RESPONSE, { type: BID_RESPONSE });
+      expect(global.window.atmtdAnalytics.auctionInitHandler.calledOnce).to.equal(true);
+      expect(global.window.atmtdAnalytics.bidRejectedHandler.calledOnce).to.equal(true);
+      expect(global.window.atmtdAnalytics.bidResponseHandler.calledOnce).to.equal(true);
+    });
+  });
+
+  describe('Flush retries when the SDK has not loaded', () => {
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      sandbox.stub(events, 'getEvents').returns([]);
+      sandbox.stub(utils, 'logMessage');
+      sandbox.stub(utils, 'logError');
+      sandbox.stub(config, 'getConfig').callThrough();
+      config.getConfig.withArgs('bidderTimeout').returns(0);
+      clock = sandbox.useFakeTimers({ shouldClearNativeTimers: true });
       global.window.atmtdAnalytics = undefined;
-      spec.disableAnalytics();
+      spec.enableAnalytics(CONFIG);
+    });
+    afterEach(() => {
+      resetAdapter();
+      sandbox.restore();
+    });
+
+    it('retries missing handlers on 1500, 3000, 5000, then 10000, then stops', () => {
+      spec.track({ eventType: AUCTION_INIT, args: { type: AUCTION_INIT } });
+      expect(mileAnalyticsBridge.retryCount).to.equal(0);
+      clock.tick(1000);
+      expect(mileAnalyticsBridge.retryCount).to.equal(1);
+      clock.tick(1500);
+      expect(mileAnalyticsBridge.retryCount).to.equal(2);
+      clock.tick(3000);
+      expect(mileAnalyticsBridge.retryCount).to.equal(3);
+      clock.tick(5000);
+      expect(mileAnalyticsBridge.retryCount).to.equal(4);
+      clock.tick(10000);
+      expect(mileAnalyticsBridge.stopped).to.equal(true);
+      expect(utils.logError.called).to.equal(true);
+      expect(mileAnalyticsBridge.cursor).to.equal(0);
+      expect(mileAnalyticsBridge.events.map((entry) => entry[0])).to.deep.equal(['init', AUCTION_INIT]);
+
+      spec.track({ eventType: BID_RESPONSE, args: { type: BID_RESPONSE } });
+      expect(mileAnalyticsBridge.events.map((entry) => entry[0])).to.deep.equal(['init', AUCTION_INIT]);
+    });
+
+    it('flushes once, 1s after the last queued event', () => {
+      spec.track({ eventType: AUCTION_INIT, args: { type: AUCTION_INIT } });
+      clock.tick(999);
+      expect(mileAnalyticsBridge.retryCount).to.equal(0);
+      spec.track({ eventType: BID_RESPONSE, args: { type: BID_RESPONSE } });
+      clock.tick(999);
+      expect(mileAnalyticsBridge.retryCount).to.equal(0);
+      clock.tick(1);
+      expect(mileAnalyticsBridge.retryCount).to.equal(1);
+      expect(mileAnalyticsBridge.events.map((entry) => entry[0])).to.deep.equal(['init', AUCTION_INIT, BID_RESPONSE]);
+    });
+  });
+
+  describe('Flush when the SDK has loaded', () => {
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      sandbox.stub(events, 'getEvents').returns([]);
+      sandbox.stub(utils, 'logMessage');
+      sandbox.stub(utils, 'logError');
+      clock = sandbox.useFakeTimers({ shouldClearNativeTimers: true });
+      spec.enableAnalytics(CONFIG);
+      installSdk();
+    });
+    afterEach(() => {
+      resetAdapter();
+      sandbox.restore();
+    });
+
+    it('delivers queued events including aliases and auctionEnd', () => {
+      global.window.atmtdAnalytics = undefined;
+      mileAnalyticsBridge.enqueue(AUCTION_INIT, { type: AUCTION_INIT });
+      mileAnalyticsBridge.enqueue(BID_RESPONSE, { type: BID_RESPONSE });
+      mileAnalyticsBridge.enqueue(BID_TIMEOUT, { type: BID_TIMEOUT });
+      mileAnalyticsBridge.enqueue('slotRenderEnded', { type: 'slotRenderEnded' });
+      mileAnalyticsBridge.enqueue('slotRequested', { type: 'slotRequested' });
+      mileAnalyticsBridge.enqueue('impressionViewable', { type: 'impressionViewable' });
+      mileAnalyticsBridge.enqueue(AUCTION_END, { type: AUCTION_END });
+      VIDEO_EVENTS.forEach(([eventType]) => {
+        mileAnalyticsBridge.enqueue(eventType, { type: eventType });
+      });
+      installSdk();
+      mileAnalyticsBridge.flush();
+      expect(mileAnalyticsBridge.idle).to.equal(true);
+      expect(mileAnalyticsBridge.retryCount).to.equal(0);
+      expect(global.window.atmtdAnalytics.auctionInitHandler.calledOnce).to.equal(true);
+      expect(global.window.atmtdAnalytics.bidResponseHandler.calledOnce).to.equal(true);
+      expect(global.window.atmtdAnalytics.bidderTimeoutHandler.calledOnce).to.equal(true);
+      expect(global.window.atmtdAnalytics.slotRenderEndedGPTHandler.calledOnce).to.equal(true);
+      expect(global.window.atmtdAnalytics.slotRequestedGPTHandler.calledOnce).to.equal(true);
+      expect(global.window.atmtdAnalytics.impressionViewableHandler.calledOnce).to.equal(true);
+      expect(global.window.atmtdAnalytics.auctionEndHandler.calledOnce).to.equal(true);
+      VIDEO_EVENTS.forEach(([, handler]) => {
+        expect(global.window.atmtdAnalytics[handler].calledOnce).to.equal(true);
+      });
+    });
+
+    it('continues after a handler throws', () => {
+      global.window.atmtdAnalytics.auctionInitHandler = sinon.stub().throws(new Error('boom'));
+      mileAnalyticsBridge.enqueue(AUCTION_INIT, { type: AUCTION_INIT });
+      mileAnalyticsBridge.enqueue(BID_RESPONSE, { type: BID_RESPONSE });
+      mileAnalyticsBridge.flush();
+      expect(global.window.atmtdAnalytics.bidResponseHandler.calledOnce).to.equal(true);
+      expect(mileAnalyticsBridge.idle).to.equal(true);
+    });
+  });
+
+  describe('slotRequested GPT listener', () => {
+    let listeners;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      sandbox.stub(events, 'getEvents').returns([]);
+      sandbox.stub(utils, 'logMessage');
+      sandbox.stub(utils, 'logError');
+      listeners = {};
+      global.window.googletag = {
+        cmd: { push: (fn) => fn() },
+        pubads: () => ({
+          addEventListener: (name, cb) => { listeners[name] = cb; }
+        })
+      };
+    });
+    afterEach(() => {
+      resetAdapter();
+      sandbox.restore();
+      global.window.googletag = undefined;
+    });
+
+    it('calls slotRequestedGPTHandler when the SDK is present', () => {
+      installSdk();
+      spec.enableAnalytics(CONFIG);
+      listeners.slotRequested({ type: 'slotRequested' });
+      expect(global.window.atmtdAnalytics.slotRequestedGPTHandler.calledOnce).to.equal(true);
+      expect(mileAnalyticsBridge.events).to.have.lengthOf(0);
+    });
+
+    it('queues slotRequested when the SDK is not present', () => {
+      global.window.atmtdAnalytics = undefined;
+      spec.enableAnalytics(CONFIG);
+      listeners.slotRequested({ type: 'slotRequested' });
+      expect(mileAnalyticsBridge.events.map((entry) => entry[0])).to.deep.equal(['init', 'slotRequested']);
+    });
+  });
+
+  describe('Behaviour of the adapter when a video handler is not implemented but the SDK is loaded', () => {
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      sandbox.stub(events, 'getEvents').returns([]);
+      sandbox.stub(utils, 'logMessage');
+      sandbox.stub(utils, 'logError');
+      global.window.atmtdAnalytics = {
+        init: () => {},
+        auctionInitHandler: (args) => {},
+        bidResponseHandler: (args) => {}
+      };
+      spec.enableAnalytics(CONFIG_WITH_DEBUG);
+    });
+    afterEach(() => {
+      resetAdapter();
+      sandbox.restore();
     });
 
     VIDEO_EVENTS.forEach(([eventType]) => {
-      it(`Should drop the ${eventType} event without queueing when its handler is not implemented`, () => {
+      it(`Should queue the ${eventType} event when its handler is not implemented`, () => {
         spec.track({ eventType, args: { type: eventType } });
-        expect(exports.__atmtdAnalyticsQueue.push.called).to.equal(false);
-        expect(exports.__atmtdAnalyticsQueue).to.be.an('array').to.have.lengthOf(0);
+        expect(mileAnalyticsBridge.events).to.have.lengthOf(1);
+        expect(mileAnalyticsBridge.events[0][0]).to.equal(eventType);
       });
     });
   });
 
   describe('Behaviour of the adapter when video events are emitted on the event bus', () => {
     let videoObj;
-    before(() => {
+    beforeEach(() => {
       events.addEvents(VIDEO_EVENTS.map(([eventType]) => eventType));
       sandbox = sinon.createSandbox();
       sandbox.stub(events, 'getEvents').returns([]);
@@ -786,22 +632,13 @@ describe('Automatad Analytics Adapter', () => {
       sandbox.stub(utils, 'logError');
       videoObj = {};
       VIDEO_EVENTS.forEach(([, handler]) => { videoObj[handler] = (args) => {}; });
-
+      videoObj.init = () => {};
+      installSdk(videoObj);
       spec.enableAnalytics(CONFIG_WITH_VIDEO);
-      global.window.atmtdAnalytics = videoObj;
-      exports.qBeingUsed = false;
-      exports.qTraversalComplete = undefined;
-      Object.keys(videoObj).forEach((fn) => sandbox.spy(global.window.atmtdAnalytics, fn));
     });
     afterEach(() => {
-      Object.keys(videoObj).forEach((handler) => global.window.atmtdAnalytics[handler].resetHistory());
-    });
-    after(() => {
-      global.window.atmtdAnalytics = undefined;
-      spec.disableAnalytics();
+      resetAdapter();
       sandbox.restore();
-      exports.qBeingUsed = false;
-      exports.qTraversalComplete = undefined;
     });
 
     VIDEO_EVENTS.forEach(([eventType, handler]) => {
@@ -815,7 +652,6 @@ describe('Automatad Analytics Adapter', () => {
       spec.disableAnalytics();
       events.emit('videoAdStarted', { type: 'videoAdStarted' });
       expect(global.window.atmtdAnalytics.videoAdStartedHandler.called).to.equal(false);
-      spec.enableAnalytics(CONFIG_WITH_VIDEO);
     });
   });
 
@@ -830,15 +666,12 @@ describe('Automatad Analytics Adapter', () => {
       sandbox.stub(utils, 'logError');
       videoObj = {};
       VIDEO_EVENTS.forEach(([, handler]) => { videoObj[handler] = sandbox.spy(); });
+      videoObj.init = sandbox.spy();
       global.window.atmtdAnalytics = videoObj;
-      exports.qBeingUsed = false;
-      exports.__atmtdAnalyticsQueue.length = 0;
     });
     afterEach(() => {
-      global.window.atmtdAnalytics = undefined;
-      spec.disableAnalytics();
+      resetAdapter();
       sandbox.restore();
-      exports.qBeingUsed = false;
     });
 
     it('Should replay matching video event history when adding video handlers', () => {
@@ -854,6 +687,9 @@ describe('Automatad Analytics Adapter', () => {
 
       spec.enableAnalytics(CONFIG_WITH_VIDEO);
 
+      expect(global.window.atmtdAnalytics.init.calledBefore(
+        global.window.atmtdAnalytics[VIDEO_EVENTS[0][1]]
+      )).to.equal(true);
       VIDEO_EVENTS.forEach(([eventType, handler]) => {
         expect(global.window.atmtdAnalytics[handler].calledOnce).to.equal(true);
         expect(global.window.atmtdAnalytics[handler].firstCall.args[0].type).to.equal(eventType);
@@ -874,14 +710,12 @@ describe('Automatad Analytics Adapter', () => {
       videoObj = {};
       VIDEO_EVENTS.forEach(([, handler]) => { videoObj[handler] = sandbox.spy(); });
       videoObj.videoAdQuartileHandler = sandbox.spy();
+      videoObj.init = sandbox.spy();
       global.window.atmtdAnalytics = videoObj;
-      exports.qBeingUsed = false;
     });
     afterEach(() => {
-      global.window.atmtdAnalytics = undefined;
-      spec.disableAnalytics();
+      resetAdapter();
       sandbox.restore();
-      exports.qBeingUsed = false;
     });
 
     it('Should not register excluded video events', () => {
@@ -899,11 +733,8 @@ describe('Automatad Analytics Adapter', () => {
 
     it('Should only register video events present in includeEvents', () => {
       spec.enableAnalytics({
-        provider: 'atmtdAnalyticsAdapter',
-        options: {
-          publisherID: '230',
-          siteID: '421'
-        },
+        provider: 'automatadAnalytics',
+        options: {},
         includeEvents: ['videoAdImpression', AUCTION_INIT]
       });
 
@@ -918,11 +749,8 @@ describe('Automatad Analytics Adapter', () => {
 
     it('Should register all video events when includeEvents is omitted', () => {
       spec.enableAnalytics({
-        provider: 'atmtdAnalyticsAdapter',
-        options: {
-          publisherID: '230',
-          siteID: '421'
-        }
+        provider: 'automatadAnalytics',
+        options: {}
       });
 
       events.emit('videoAdError', { type: 'videoAdError' });
@@ -944,8 +772,8 @@ describe('Automatad Analytics Adapter', () => {
       videoObj = {};
       VIDEO_EVENTS.forEach(([, handler]) => { videoObj[handler] = sandbox.spy(); });
       videoObj.videoAdQuartileHandler = sandbox.spy();
+      videoObj.init = sandbox.spy();
       global.window.atmtdAnalytics = videoObj;
-      exports.qBeingUsed = false;
 
       spec.enableAnalytics({
         ...CONFIG_WITH_VIDEO,
@@ -970,20 +798,13 @@ describe('Automatad Analytics Adapter', () => {
       videoObj = {};
       VIDEO_EVENTS.forEach(([, handler]) => { videoObj[handler] = sandbox.spy(); });
       videoObj.videoAdQuartileHandler = sandbox.spy();
+      videoObj.init = sandbox.spy();
       global.window.atmtdAnalytics = videoObj;
-      exports.qBeingUsed = false;
-      exports.queuePointer = 0;
-      exports.retryCount = 0;
       exports.resetQuartileState();
     });
     afterEach(() => {
-      global.window.atmtdAnalytics = undefined;
-      spec.disableAnalytics();
+      resetAdapter();
       sandbox.restore();
-      exports.qBeingUsed = false;
-      exports.queuePointer = 0;
-      exports.retryCount = 0;
-      exports.resetQuartileState();
     });
 
     it('Should sample adTime into first/mid/third quartile events and drop other ticks', () => {
@@ -1002,7 +823,7 @@ describe('Automatad Analytics Adapter', () => {
       expect(global.window.atmtdAnalytics.videoAdQuartileHandler.getCall(0).args[0].quartile).to.equal('firstQuartile');
       expect(global.window.atmtdAnalytics.videoAdQuartileHandler.getCall(1).args[0].quartile).to.equal('midpoint');
       expect(global.window.atmtdAnalytics.videoAdQuartileHandler.getCall(2).args[0].quartile).to.equal('thirdQuartile');
-      expect(exports.__atmtdAnalyticsQueue).to.have.lengthOf(0);
+      expect(mileAnalyticsBridge.events).to.have.lengthOf(0);
     });
 
     it('Should not re-fire the same quartile for the same ad', () => {
@@ -1039,61 +860,45 @@ describe('Automatad Analytics Adapter', () => {
       expect(global.window.atmtdAnalytics.videoAdQuartileHandler.called).to.equal(false);
     });
 
-    it('Should drop videoAdQuartile without queueing when its handler is not implemented', () => {
+    it('Should queue videoAdQuartile when its handler is not implemented', () => {
       delete global.window.atmtdAnalytics.videoAdQuartileHandler;
       spec.enableAnalytics(CONFIG_WITH_VIDEO);
-      exports.__atmtdAnalyticsQueue.length = 0;
-      sandbox.stub(exports.__atmtdAnalyticsQueue, 'push').callsFake((args) => {
-        Array.prototype.push.apply(exports.__atmtdAnalyticsQueue, [args]);
-      });
 
       events.emit('videoAdTime', { adId: 'ad-5', time: 10, duration: 20 });
 
-      expect(exports.__atmtdAnalyticsQueue.push.called).to.equal(false);
-      expect(exports.__atmtdAnalyticsQueue).to.have.lengthOf(0);
+      expect(mileAnalyticsBridge.events).to.have.lengthOf(1);
+      expect(mileAnalyticsBridge.events[0][0]).to.equal('videoAdQuartile');
     });
 
     it('Should queue videoAdQuartile when aggregator is not loaded', () => {
       global.window.atmtdAnalytics = undefined;
       spec.enableAnalytics(CONFIG_WITH_VIDEO);
-      exports.__atmtdAnalyticsQueue.length = 0;
-      sandbox.stub(exports.__atmtdAnalyticsQueue, 'push').callsFake((args) => {
-        Array.prototype.push.apply(exports.__atmtdAnalyticsQueue, [args]);
-      });
 
       events.emit('videoAdTime', { adId: 'ad-6', time: 10, duration: 20 });
 
-      expect(exports.__atmtdAnalyticsQueue.push.calledOnce).to.equal(true);
-      expect(exports.__atmtdAnalyticsQueue.push.firstCall.args[0][0]).to.equal('videoAdQuartile');
-      expect(exports.__atmtdAnalyticsQueue.push.firstCall.args[0][1].quartile).to.equal('firstQuartile');
+      expect(mileAnalyticsBridge.events.map((entry) => entry[0])).to.deep.equal(['init', 'videoAdQuartile']);
+      expect(mileAnalyticsBridge.events[1][1].quartile).to.equal('firstQuartile');
     });
 
-    it('Should not re-queue the same quartile while processEvents retries videoAdStarted', () => {
+    it('Should not re-queue the same quartile while flush retries videoAdStarted', () => {
       clock = sandbox.useFakeTimers({ shouldClearNativeTimers: true });
       global.window.atmtdAnalytics = undefined;
       spec.enableAnalytics(CONFIG_WITH_VIDEO);
-      exports.queuePointer = 0;
-      exports.retryCount = 0;
-      exports.__atmtdAnalyticsQueue.length = 0;
       exports.resetQuartileState();
-      sandbox.stub(exports.__atmtdAnalyticsQueue, 'push').callsFake((args) => {
-        Array.prototype.push.apply(exports.__atmtdAnalyticsQueue, [args]);
-      });
 
       const ad = { adId: 'ad-retry', duration: 20 };
-      const quartileEntries = () => exports.__atmtdAnalyticsQueue.filter((entry) => entry[0] === 'videoAdQuartile');
+      const quartileEntries = () => mileAnalyticsBridge.events.filter((entry) => entry[0] === 'videoAdQuartile');
 
       events.emit('videoAdStarted', ad);
       events.emit('videoAdTime', { ...ad, time: 5 });
       expect(quartileEntries()).to.have.lengthOf(1);
 
-      // Retry path: aggregator still missing, videoAdStarted stays at queue head.
-      exports.processEvents();
+      mileAnalyticsBridge.flush();
       events.emit('videoAdTime', { ...ad, time: 5 });
       events.emit('videoAdTime', { ...ad, time: 6 });
 
       expect(quartileEntries()).to.have.lengthOf(1);
-      expect(exports.__atmtdAnalyticsQueue.some((entry) => entry[0] === 'videoAdTime')).to.equal(false);
+      expect(mileAnalyticsBridge.events.some((entry) => entry[0] === 'videoAdTime')).to.equal(false);
     });
   });
 
