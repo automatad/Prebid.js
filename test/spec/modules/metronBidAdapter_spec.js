@@ -120,6 +120,10 @@ describe('metronBidAdapter', function () {
         const second = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data.user.ext.metronId;
         expect(second).to.equal(first);
         expect(writes).to.equal(written);
+        const withPublisher = bidderRequest([bannerBid()]);
+        withPublisher.ortb2.user.ext.metronId = 'from-fpd';
+        const third = spec.buildRequests([bannerBid()], withPublisher).data.user.ext.metronId;
+        expect(third).to.equal(first);
       } finally {
         storage.setCookie = setCookie;
         storage.setDataInLocalStorage = setLocal;
@@ -152,58 +156,73 @@ describe('metronBidAdapter', function () {
     });
 
     it('adds client signals without replacing publisher values', function () {
-      const bid = bannerBid();
-      const data = spec.buildRequests([bid], bidderRequest([bid])).data;
-      const imp = data.imp[0];
+      const slot = document.createElement('div');
+      slot.id = 'ad-1';
+      slot.style.cssText = 'position:fixed;top:0;left:0;width:300px;height:250px;';
+      document.body.appendChild(slot);
+      const previousConnection = Object.getOwnPropertyDescriptor(navigator, 'connection');
+      Object.defineProperty(navigator, 'connection', {
+        configurable: true,
+        get: () => ({ type: 'wifi', effectiveType: '4g', downlink: 8, rtt: 50, saveData: false }),
+      });
+      try {
+        const bid = bannerBid();
+        const request = bidderRequest([bid]);
+        const data = spec.buildRequests([bid], request).data;
+        const imp = data.imp[0];
 
-      expect(data.device.pxratio).to.be.a('number');
-      expect(data.device.geo.utcoffset).to.equal(-new Date().getTimezoneOffset());
-      expect(data.device.ext.timezone).to.be.a('string').and.not.empty;
-      expect(data.device.ext.historyLength).to.equal(undefined);
-      expect(data.device.ext.webdriver.navigatorWebdriver).to.be.a('boolean');
-      expect(data.device.ext.webdriver.seleniumDetected).to.be.a('boolean');
-      expect(data.device.js).to.equal(1);
-      expect(data.device.ext.timezoneOffset).to.equal(new Date().getTimezoneOffset());
-      expect(data.device.ext.clientTimestamp).to.be.a('number');
-      expect(data.device.ext.visibilityState).to.be.a('string');
-      expect(data.device.ext.perfTiming).to.equal(undefined);
-      expect(data.user.ext.wallets).to.equal(undefined);
-      expect(data.ext.wallets).to.equal(undefined);
-      expect(data.ext.prebid.runtime.installedModules).to.equal(undefined);
-      expect(data.ext.prebid.runtime.adUnitCount).to.equal(1);
-      expect(data.ext.auctionElapsedMs).to.be.a('number');
-      expect(data.ext.prebid.channel).to.deep.equal({ name: 'pbjs', version: '$prebid.version$' });
-      expect(data.ext.prebid.adapter).to.equal('metron');
+        expect(data.device.pxratio).to.be.a('number');
+        expect(data.device.geo.utcoffset).to.equal(-new Date().getTimezoneOffset());
+        expect(data.device.ext.timezone).to.be.a('string').and.not.empty;
+        expect(data.device.ext.historyLength).to.equal(undefined);
+        expect(data.device.ext.webdriver.navigatorWebdriver).to.be.a('boolean');
+        expect(data.device.ext.webdriver.seleniumDetected).to.be.a('boolean');
+        expect(data.device.js).to.equal(1);
+        expect(data.device.ext.timezoneOffset).to.equal(new Date().getTimezoneOffset());
+        expect(data.device.ext.clientTimestamp).to.be.a('number');
+        expect(data.device.ext.visibilityState).to.be.a('string');
+        expect(data.device.ext.perfTiming).to.equal(undefined);
+        expect(data.user.ext.wallets).to.equal(undefined);
+        expect(data.ext.wallets).to.equal(undefined);
+        expect(data.ext.prebid && data.ext.prebid.runtime).to.equal(undefined);
+        expect(data.ext.metron.adUnitCount).to.equal(1);
+        expect(data.ext.metron.auctionElapsedMs).to.be.a('number');
+        expect(data.tmax + data.ext.metron.auctionElapsedMs).to.equal(request.timeout);
+        expect(data.ext.metron.channel).to.deep.equal({ name: 'pbjs', version: '$prebid.version$' });
+        expect(data.ext.metron.adapter).to.equal('metron');
+        expect(data.ext.prebid && data.ext.prebid.adapter).to.equal(undefined);
 
-      expect(data.site.ext.numIframes).to.equal(1);
-      expect(data.site.ext.reachedTop).to.equal(true);
-      expect(data.site.ext.isAmp).to.equal(false);
-      expect(data.site.ext.canonicalUrl).to.equal('https://publisher.example/canonical');
-      expect(data.site.ext.topmostLocation).to.equal('https://publisher.example/top');
-      expect(data.site.ext.frames.numIframes).to.equal(1);
-      expect(data.site.ext.frames.reachedTop).to.equal(true);
-      expect(data.site.ext.frames.isAmp).to.equal(false);
-      expect(data.site.ext.pageDetail.canonicalUrl).to.equal('https://publisher.example/canonical');
-      expect(data.site.ext.pageDetail.topmostLocation).to.equal('https://publisher.example/top');
-      expect(data.user.eids[0].source).to.equal('sharedid.org');
-      expect(data.regs.gdpr).to.equal(1);
-      expect(data.source.schain.nodes[0].sid).to.equal('pub-1');
+        expect(data.site.ext.numIframes).to.equal(undefined);
+        expect(data.site.ext.frames.numIframes).to.equal(1);
+        expect(data.site.ext.frames.reachedTop).to.equal(true);
+        expect(data.site.ext.frames.isAmp).to.equal(false);
+        expect(data.site.ext.frames.canonicalUrl).to.equal('https://publisher.example/canonical');
+        expect(data.site.ext.frames.topmostLocation).to.equal('https://publisher.example/top');
+        expect(data.site.ext.pageDetail && data.site.ext.pageDetail.canonicalUrl).to.equal(undefined);
+        expect(data.user.eids[0].source).to.equal('sharedid.org');
+        expect(data.user.buyeruid).to.equal(undefined);
+        expect(data.regs.gdpr).to.equal(1);
+        expect(data.source.schain.nodes[0].sid).to.equal('pub-1');
 
-      expect(imp.displaymanager).to.equal('Prebid.js');
-      expect(imp.displaymanagerver).to.equal('$prebid.version$');
-      expect(imp.ext.adUnitCode).to.equal('ad-1');
-      expect(imp.ext.counters).to.include({ bidRequestsCount: 4, bidderRequestsCount: 2, bidderWinsCount: 1 });
-      expect(imp.ext.auction).to.deep.equal({ bidRequests: 4, bidderRequests: 2, bidderWins: 1 });
-      expect(imp.ext.slot.distanceToView).to.be.a('number');
-      expect(imp.ext.slot.h).to.be.a('number');
-      if (imp.metric) {
+        expect(data.device.connectiontype).to.equal(2);
+        expect(data.device.ext.connection.type).to.equal('wifi');
+        expect(data.device.ext.connection.downlink).to.equal(8);
+        expect(data.device.ext.net).to.equal(undefined);
+
+        expect(imp.displaymanager).to.equal('Prebid.js');
+        expect(imp.displaymanagerver).to.equal('$prebid.version$');
+        expect(imp.ext.adUnitCode).to.equal('ad-1');
+        expect(imp.ext.counters).to.include({ bidRequestsCount: 4, bidderRequestsCount: 2, bidderWinsCount: 1 });
+        expect(imp.ext.auction).to.equal(undefined);
+        expect(imp.ext.slot).to.equal(undefined);
+        expect(imp.ext.geometry).to.equal(undefined);
         const viewability = imp.metric.find(metric => metric.type === 'viewability');
         expect(viewability.vendor).to.equal('prebid');
         expect(viewability.value).to.be.within(0, 1);
-      }
-      if (data.device.ext.net) {
-        expect(data.device.connectiontype).to.be.a('number');
-        expect(data.device.ext.connection).to.deep.equal(data.device.ext.net);
+      } finally {
+        slot.remove();
+        if (previousConnection) Object.defineProperty(navigator, 'connection', previousConnection);
+        else delete navigator.connection;
       }
     });
 
@@ -226,7 +245,7 @@ describe('metronBidAdapter', function () {
         expect(imp.ext.gpt.elementId).to.equal('ad-1');
         expect(imp.ext.gpt.slotTargeting).to.equal(undefined);
         expect(imp.ext.gpt.pageTargeting).to.equal(undefined);
-        expect(imp.ext.data.pbadslot).to.equal(undefined);
+        expect(imp.ext.data && imp.ext.data.pbadslot).to.equal(undefined);
       } finally {
         window.googletag = previous;
       }
@@ -247,7 +266,6 @@ describe('metronBidAdapter', function () {
 
     it('forwards first-party OpenRTB fields it did not collect', function () {
       const bid = bannerBid({
-        userId: { tdid: 'ttd-raw-id' },
         rtd: { predictedViewability: 0.81 },
         ortb2Imp: {
           tagid: '/1234567/news',
@@ -317,11 +335,11 @@ describe('metronBidAdapter', function () {
       expect(data.source.pchain).to.equal('123456:7890');
       expect(data.source.schain.nodes[0].sid).to.equal('pub-1');
       expect(data.user.id).to.equal('exch-uid');
-      expect(data.user.buyeruid).to.equal('buyer-uid');
+      expect(data.user.buyeruid).to.equal(undefined);
       expect(data.user.yob).to.equal(1990);
       expect(data.user.keywords).to.equal('investing,technology');
       expect(data.user.ext.metronId).to.equal('from-fpd');
-      expect(data.user.ext.rawUserIds.tdid).to.equal('ttd-raw-id');
+      expect(data.user.ext.rawUserIds).to.equal(undefined);
       expect(data.regs.coppa).to.equal(0);
       expect(data.regs.gdpr).to.equal(1);
       expect(data.regs.gpp).to.equal('DBACNYA');
@@ -341,9 +359,10 @@ describe('metronBidAdapter', function () {
       expect(data.site.publisher.id).to.equal('pub-00421');
       expect(data.site.content.title).to.equal('Kept title');
       expect(data.ext.prebid.adapterVersion).to.equal('kept');
-      expect(data.ext.prebid.auctionId).to.equal('auction-1');
-      expect(data.ext.prebid.bidderRequestId).to.equal('bidder-request-1');
-      expect(data.ext.prebid.pageViewId).to.equal('pv-1');
+      expect(data.ext.prebid.auctionId).to.equal(undefined);
+      expect(data.ext.metron.auctionId).to.equal('auction-1');
+      expect(data.ext.metron.bidderRequestId).to.equal('bidder-request-1');
+      expect(data.ext.metron.pageViewId).to.equal('pv-1');
       expect(imp.tagid).to.equal('/1234567/news');
       expect(imp.bidfloor).to.equal(1.45);
       expect(imp.instl).to.equal(0);

@@ -33,7 +33,7 @@ The request keeps every first-party field already on `bidderRequest.ortb2` and e
 
 Banner, video, native, and audio are sent together when the ad unit declares more than one. Video parameters are read from `mediaTypes.video`. Audio parameters are read from `mediaTypes.audio`.
 
-When the browser can supply them, and the publisher has not already set them, the adapter also adds `imp.displaymanager`, slot counters, the GPT slot path, slot geometry, muted-autoplay support, page detail (title, description, Open Graph, canonical URL, frame stack), device pixel ratio, connection, timezone, visibility, and webdriver. IP address, precise location, GPT targeting key-values, and `pbadslot` are not created here.
+When the browser can supply them, and the publisher has not already set them, the adapter also adds `imp.displaymanager`, slot counters, the GPT slot path, one viewability metric, page detail (title, description, and Open Graph), device pixel ratio, connection, timezone, visibility, and webdriver. The referrer chain is sent once, on `site.ext.frames`. `tmax` is the auction time still remaining. IP address, precise location, GPT targeting, `pbadslot`, and `user.buyeruid` are not created here.
 
 Instream bids return VAST XML in `adm` and, when the seat bid includes `nurl`, a VAST URL. A video seat bid uses OpenRTB `mtype` `2`. Outstream playback uses the renderer on the ad unit.
 
@@ -41,7 +41,7 @@ There is no GVL id and no user sync. With Prebid's default TCF control, the bidd
 
 ### Device storage
 
-The adapter stores one identifier, `metron_uid`, on the publisher's origin: a first-party cookie (1 year, `SameSite=Lax`) and the same value in `localStorage`. It is written once, when storage is allowed, no value is already stored, and both `transmitEids` and `transmitUfpd` are allowed for `metron`. Later requests read that value and send it as `user.ext.metronId`. It is not shared across sites.
+The adapter stores one identifier, `metron_uid`, on the publisher's origin: a first-party cookie (1 year, `SameSite=Lax`) and the same value in `localStorage`. It is written once, when storage is allowed, no value is already stored, and both `transmitEids` and `transmitUfpd` are allowed for `metron`. Later requests read that value and send it as `user.ext.metronId`, which is the stored user id and not the account id in `ext.metron.metronId`. A stored value replaces a publisher `user.ext.metronId`. It is not shared across sites.
 
 If device storage is restricted, allow it for this bidder:
 
@@ -121,6 +121,26 @@ var adUnits = [{
       title: { required: true, len: 80 },
       image: { required: true, sizes: [150, 50] },
       sponsoredBy: { required: true }
+    }
+  },
+  bids: [{
+    bidder: 'metron',
+    params: {
+      metronId: 'm-1',
+      placementId: 'pl-1'
+    }
+  }]
+}];
+```
+
+### Test Parameters — Audio
+
+```javascript
+var adUnits = [{
+  code: 'test-audio',
+  mediaTypes: {
+    audio: {
+      mimes: ['audio/mp4']
     }
   },
   bids: [{

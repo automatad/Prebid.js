@@ -5,7 +5,6 @@ import { MODULE_TYPE_BIDDER } from '../src/activities/modules.js';
 import { getMeta, getPageDocument, getTitle } from '../src/activities/pageDetail.js';
 import { type ExtendedResponse, type BidderSpec, registerBidder } from '../src/adapters/bidderFactory.js';
 import type { BidRequest, BidderRequest } from '../src/adapterManager.js';
-import { getJsonLdKeywords } from '../src/fpd/enrichment.js';
 import { AUDIO, BANNER, NATIVE, VIDEO } from '../src/mediaTypes.js';
 import { getStorageManager } from '../src/storageManager.js';
 import { deepSetValue, generateUUID, getWindowTop, inIframe, isGptPubadsDefined } from '../src/utils.js';
@@ -13,14 +12,11 @@ import { getAdUnitElement } from '../src/utils/adUnits.js';
 import { isPlainObject } from '../src/utils/objects.js';
 import { getWinDimensions } from '../src/utils/winDimensions.js';
 import { ortbConverter } from '../libraries/ortbConverter/converter.js';
-import { isAutoplayEnabled } from '../libraries/autoplayDetection/autoplay.js';
-import { getBoundingClientRect } from '../libraries/boundingClientRect/boundingClientRect.js';
 import { getConnectionInfo, getConnectionType } from '../libraries/connectionInfo/connectionUtils.js';
 import { getDevicePixelRatio } from '../libraries/devicePixelRatio/devicePixelRatio.js';
 import { getGptSlotForAdUnitCode } from '../libraries/gptUtils/gptUtils.js';
 import { getCurrencyFromBidderRequest } from '../libraries/ortb2Utils/currency.js';
-import { getViewability, getViewportOffset, isViewabilityMeasurable } from '../libraries/percentInView/percentInView.js';
-import { getPlacementPositionUtils } from '../libraries/placementPositionInfo/placementPositionInfo.js';
+import { getViewability, isViewabilityMeasurable } from '../libraries/percentInView/percentInView.js';
 import { getTimeZone } from '../libraries/timezone/timezone.js';
 import { isSeleniumDetected, isWebdriverEnabled } from '../libraries/webdriver/webdriver.js';
 import type { ORTBImp, ORTBRequest } from '../src/types/ortb/request.d.ts';
@@ -57,8 +53,6 @@ const converter = ortbConverter<typeof BIDDER_CODE>({
   imp(buildImp, bidRequest, context) {
     const imp = buildImp(bidRequest, context);
     addViewability(imp, bidRequest);
-    addSlot(imp, bidRequest);
-    addAuctionCounts(imp, bidRequest);
     addImpSignals(imp, bidRequest);
     return imp;
   },
@@ -149,35 +143,6 @@ function addViewability(imp: ORTBImp, bid: MetronBid) {
   imp.metric = (imp.metric || []).concat(metric);
 }
 
-function addSlot(imp: ORTBImp, bid: MetronBid) {
-  if (readPath(imp, 'ext.slot') != null) return;
-  try {
-    const info = getPlacementPositionUtils().getPlacementInfo(bid) as {
-      DistanceToView?: number;
-      PlacementPercentView?: number;
-      ElementHeight?: number;
-      AuctionsCount?: number;
-    };
-    deepSetValue(imp, 'ext.slot', {
-      distanceToView: info.DistanceToView,
-      percentInView: info.PlacementPercentView,
-      h: info.ElementHeight,
-      auctionsCount: info.AuctionsCount,
-    });
-  } catch (e) {
-    // Slot geometry is optional when the ad unit element or top window cannot be read.
-  }
-}
-
-function addAuctionCounts(imp: ORTBImp, bid: MetronBid) {
-  if (readPath(imp, 'ext.auction') != null) return;
-  const auction: { bidRequests?: number, bidderRequests?: number, bidderWins?: number } = {};
-  if (typeof bid.bidRequestsCount === 'number') auction.bidRequests = bid.bidRequestsCount;
-  if (typeof bid.bidderRequestsCount === 'number') auction.bidderRequests = bid.bidderRequestsCount;
-  if (typeof bid.bidderWinsCount === 'number') auction.bidderWins = bid.bidderWinsCount;
-  if (Object.keys(auction).length) deepSetValue(imp, 'ext.auction', auction);
-}
-
 function addNetwork(request: ORTBRequest) {
   const info = getConnectionInfo();
   if (!info) return;
@@ -193,7 +158,6 @@ function addNetwork(request: ORTBRequest) {
   });
   if (!Object.keys(connection).length) return;
   fillMissing(request, 'device.ext.connection', connection);
-  fillMissing(request, 'device.ext.net', connection);
 }
 
 function addVisibility(request: ORTBRequest) {
@@ -243,23 +207,17 @@ function addPageSignals(request: ORTBRequest, bidderRequest: BidderRequest<typeo
   if (clientSection(request) !== 'site') return;
   const referer = bidderRequest.refererInfo;
   if (referer) {
-    fillMissing(request, 'site.ext.numIframes', referer.numIframes);
-    fillMissing(request, 'site.ext.reachedTop', referer.reachedTop);
-    fillMissing(request, 'site.ext.isAmp', referer.isAmp);
-    fillMissing(request, 'site.ext.canonicalUrl', referer.canonicalUrl);
-    fillMissing(request, 'site.ext.topmostLocation', referer.topmostLocation);
     fillMissing(request, 'site.ext.frames', definedRecord({
       reachedTop: referer.reachedTop,
       inIframe: inIframe(),
       numIframes: referer.numIframes,
       isAmp: referer.isAmp,
+      canonicalUrl: referer.canonicalUrl,
+      topmostLocation: referer.topmostLocation,
       refererStack: referer.stack?.length ? referer.stack : undefined,
     }));
   }
   const detail: Record<string, unknown> = {};
-  if (referer?.canonicalUrl) detail.canonicalUrl = referer.canonicalUrl;
-  if (referer?.topmostLocation) detail.topmostLocation = referer.topmostLocation;
-  if (referer?.frameLocation) detail.frameLocation = referer.frameLocation;
   const doc = getPageDocument(activityParams(MODULE_TYPE_BIDDER, bidderRequest.bidderCode || BIDDER_CODE));
   if (doc) {
     const title = getTitle(doc);
@@ -276,8 +234,6 @@ function addPageSignals(request: ORTBRequest, bidderRequest: BidderRequest<typeo
     if (description) detail.metaDescription = description;
     if (ogDescription) detail.ogDescription = ogDescription;
     if (keywords) detail.metaKeywords = keywords.split(',').map(keyword => keyword.trim()).filter(Boolean);
-    const jsonLd = getJsonLdKeywords();
-    if (jsonLd?.length) detail.jsonLdKeywords = jsonLd;
     if (doc.characterSet) detail.charset = doc.characterSet;
     const scrollWidth = getWinDimensions().document?.documentElement?.scrollWidth;
     const scrollHeight = getWinDimensions().document?.documentElement?.scrollHeight;
@@ -313,32 +269,30 @@ function addClientSignals(request: ORTBRequest, bidderRequest: BidderRequest<typ
   fillMissing(request, `${section}.publisher.id`, metronId);
   addPageSignals(request, bidderRequest);
   promoteOrtb26(request);
+  if (request.user) delete request.user.buyeruid;
 
-  const rawIds = bids.map(bid => (bid as MetronBid & { userId?: object }).userId).find(isPlainObject);
-  if (rawIds) fillMissing(request, 'user.ext.rawUserIds', rawIds);
   const storedUserId = metronUserId(bidderRequest.bidderCode);
-  if (storedUserId) fillMissing(request, 'user.ext.metronId', storedUserId);
-  const bidEids = bids.map(bid => (bid as MetronBid & { userIdAsEids?: unknown }).userIdAsEids).find(Array.isArray);
-  if (bidEids) {
-    fillMissing(request, 'user.ext.eids', bidEids);
-    fillMissing(request, 'user.eids', bidEids);
-  }
+  if (storedUserId) deepSetValue(request, 'user.ext.metronId', storedUserId);
 
   const auctionStart = bidderRequest.auctionStart;
+  const timeout = bidderRequest.timeout;
   if (typeof auctionStart === 'number' && Number.isFinite(auctionStart)) {
     const elapsed = Math.round(Date.now() - auctionStart);
-    if (elapsed >= 0 && elapsed <= MAX_AUCTION_ELAPSED_MS) fillMissing(request, 'ext.auctionElapsedMs', elapsed);
+    if (elapsed >= 0 && elapsed <= MAX_AUCTION_ELAPSED_MS) {
+      fillMissing(request, 'ext.metron.auctionElapsedMs', elapsed);
+      if (typeof timeout === 'number' && Number.isFinite(timeout)) request.tmax = Math.max(timeout - elapsed, 1);
+    }
   }
   const currency = getCurrencyFromBidderRequest(bidderRequest);
   if (currency) fillMissing(request, 'cur', [currency]);
-  fillMissing(request, 'ext.prebid.channel', { name: 'pbjs', version: '$prebid.version$' });
-  fillMissing(request, 'ext.prebid.adapter', BIDDER_CODE);
-  fillMissing(request, 'ext.prebid.auctionId', bidderRequest.auctionId);
-  fillMissing(request, 'ext.prebid.bidderRequestId', bidderRequest.bidderRequestId);
-  fillMissing(request, 'ext.prebid.pageViewId', bidderRequest.pageViewId);
-  fillMissing(request, 'ext.prebid.auctionStart', auctionStart);
+  fillMissing(request, 'ext.metron.channel', { name: 'pbjs', version: '$prebid.version$' });
+  fillMissing(request, 'ext.metron.adapter', BIDDER_CODE);
+  fillMissing(request, 'ext.metron.auctionId', bidderRequest.auctionId);
+  fillMissing(request, 'ext.metron.bidderRequestId', bidderRequest.bidderRequestId);
+  fillMissing(request, 'ext.metron.pageViewId', bidderRequest.pageViewId);
+  fillMissing(request, 'ext.metron.auctionStart', auctionStart);
   const adUnits = new Set(bids.map(bid => bid.adUnitCode).filter(Boolean));
-  if (adUnits.size) fillMissing(request, 'ext.prebid.runtime.adUnitCount', adUnits.size);
+  if (adUnits.size) fillMissing(request, 'ext.metron.adUnitCount', adUnits.size);
 }
 
 function userIdAllowed(bidderCode: string) {
@@ -396,44 +350,6 @@ function addCounters(imp: ORTBImp, bid: MetronBid) {
   }));
 }
 
-function addGeometry(imp: ORTBImp, bid: MetronBid) {
-  if (readPath(imp, 'ext.geometry') != null) return;
-  let element: HTMLElement | null;
-  try {
-    element = getAdUnitElement(bid);
-  } catch (e) {
-    return;
-  }
-  if (!element) return;
-  try {
-    const rect = getBoundingClientRect(element);
-    if (!rect) return;
-    const offset = getViewportOffset();
-    const top = rect.top + offset.y;
-    const left = rect.left + offset.x;
-    const amount = isViewabilityMeasurable(element) ? getViewability(element, getWindowTop(), elementSize(imp, bid)) : undefined;
-    const percent = typeof amount === 'number' && !Number.isNaN(amount) ? Math.round(amount) : undefined;
-    deepSetValue(imp, 'ext.geometry', definedRecord({
-      boundingRect: {
-        top,
-        left,
-        bottom: top + rect.height,
-        right: left + rect.width,
-        width: rect.width,
-        height: rect.height,
-      },
-      percentInView: percent,
-      isElementInViewport: typeof percent === 'number' ? percent > 0 : undefined,
-      intersectionRatio: typeof percent === 'number' ? percent / 100 : undefined,
-      aboveTheFold: top < (getWinDimensions().innerHeight || 0) && (top + rect.height) > 0,
-      scrollX: getWinDimensions().scrollX,
-      scrollY: getWinDimensions().scrollY,
-    }));
-  } catch (e) {
-    // Slot geometry is optional when the element cannot be measured.
-  }
-}
-
 function addGpt(imp: ORTBImp, bid: MetronBid) {
   try {
     const slot = getGptSlotForAdUnitCode(bid.adUnitCode);
@@ -441,7 +357,6 @@ function addGpt(imp: ORTBImp, bid: MetronBid) {
       const path = slot.getAdUnitPath?.();
       fillMissing(imp, 'ext.gpt.adUnitPath', path);
       fillMissing(imp, 'ext.gpt.elementId', slot.getSlotElementId?.());
-      if (path) fillMissing(imp, 'ext.data.adserver', { name: 'gam', adslot: path });
     }
   } catch (e) {
     // GPT slot data is omitted when the slot API is not ready.
@@ -456,8 +371,6 @@ function addImpSignals(imp: ORTBImp, bid: MetronBid) {
   fillMissing(imp, 'displaymanagerver', '$prebid.version$');
   fillMissing(imp, 'ext.adUnitCode', bid.adUnitCode);
   addCounters(imp, bid);
-  addGeometry(imp, bid);
-  if (bid.mediaTypes?.video) fillMissing(imp, 'ext.autoplay', { muted: isAutoplayEnabled() });
   addGpt(imp, bid);
   const rtd = (bid as MetronBid & { rtd?: object }).rtd;
   if (isPlainObject(rtd)) fillMissing(imp, 'ext.rtd', rtd);
