@@ -33,7 +33,7 @@ The request keeps every first-party field already on `bidderRequest.ortb2` and e
 
 Banner, video, native, and audio are sent together when the ad unit declares more than one. Video parameters are read from `mediaTypes.video`. Audio parameters are read from `mediaTypes.audio`.
 
-When the browser can supply them, and the publisher has not already set them, the adapter also adds `imp.displaymanager`, slot counters, GPT slot path and targeting, slot geometry, muted-autoplay support, page detail (title, description, Open Graph, canonical URL, frame stack), device pixel ratio, connection, timezone, screen, hardware, visibility, navigation timing, webdriver, and wallet presence. IP address and precise location are not created here.
+When the browser can supply them, and the publisher has not already set them, the adapter also adds `imp.displaymanager`, slot counters, GPT slot path and targeting, slot geometry, muted-autoplay support, page detail (title, description, Open Graph, canonical URL, frame stack), device pixel ratio, connection, timezone, touch and platform details, visibility, navigation timing, webdriver, and wallet presence. IP address and precise location are not created here.
 
 Instream bids return VAST XML in `adm` and, when the seat bid includes `nurl`, a VAST URL. A video seat bid uses OpenRTB `mtype` `2`. Outstream playback uses the renderer on the ad unit.
 

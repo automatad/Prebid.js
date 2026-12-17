@@ -11,6 +11,7 @@ import { getGlobal } from '../src/prebidGlobal.js';
 import { getStorageManager } from '../src/storageManager.js';
 import { deepSetValue, generateUUID, getWindowTop, inIframe, isGptPubadsDefined } from '../src/utils.js';
 import { getAdUnitElement } from '../src/utils/adUnits.js';
+import { getPageTargetingMap, getSlotTargetingMap } from '../src/utils/gptTargeting.js';
 import { isPlainObject } from '../src/utils/objects.js';
 import { getWinDimensions } from '../src/utils/winDimensions.js';
 import { ortbConverter } from '../libraries/ortbConverter/converter.js';
@@ -19,7 +20,6 @@ import { getBoundingClientRect } from '../libraries/boundingClientRect/boundingC
 import { getConnectionInfo, getConnectionType } from '../libraries/connectionInfo/connectionUtils.js';
 import { detectWalletsPresence } from '../libraries/cryptoUtils/wallets.js';
 import { getDevicePixelRatio } from '../libraries/devicePixelRatio/devicePixelRatio.js';
-import { isFingerprintingApiDisabled } from '../libraries/fingerprinting/fingerprinting.js';
 import { getGptSlotForAdUnitCode } from '../libraries/gptUtils/gptUtils.js';
 import { getHLen } from '../libraries/navigatorData/navigatorData.js';
 import { getCurrencyFromBidderRequest } from '../libraries/ortb2Utils/currency.js';
@@ -207,22 +207,6 @@ function addNetwork(request: ORTBRequest) {
   fillMissing(request, 'device.ext.net', connection);
 }
 
-function addScreen(request: ORTBRequest) {
-  if (isFingerprintingApiDisabled('screen')) return;
-  try {
-    const screen = topWindow().screen;
-    if (!screen) return;
-    fillMissing(request, 'device.ext.availW', screen.availWidth);
-    fillMissing(request, 'device.ext.availH', screen.availHeight);
-    fillMissing(request, 'device.ext.colorDepth', screen.colorDepth);
-    fillMissing(request, 'device.ext.pixelDepth', screen.pixelDepth);
-    const angle = screen.orientation?.angle;
-    if (typeof angle === 'number') fillMissing(request, 'device.ext.orientation', angle);
-  } catch (e) {
-    // Screen details stay off the request when the top window cannot be read.
-  }
-}
-
 function addVisibility(request: ORTBRequest) {
   try {
     const doc = topWindow().document;
@@ -268,8 +252,6 @@ function addDeviceClient(request: ORTBRequest) {
   if (nav?.languages?.length) fillMissing(request, 'device.ext.languages', Array.from(nav.languages));
   if (nav) {
     fillMissing(request, 'device.ext.hardware', definedRecord({
-      hardwareConcurrency: nav.hardwareConcurrency,
-      deviceMemory: (nav as Navigator & { deviceMemory?: number }).deviceMemory,
       maxTouchPoints: nav.maxTouchPoints,
       ontouchstart: 'ontouchstart' in topWindow(),
       platform: nav.platform,
@@ -277,7 +259,6 @@ function addDeviceClient(request: ORTBRequest) {
       cookieEnabled: nav.cookieEnabled,
     }));
   }
-  addScreen(request);
   addVisibility(request);
   addPerf(request);
 }
@@ -519,19 +500,20 @@ function addGpt(imp: ORTBImp, bid: MetronBid) {
       const path = slot.getAdUnitPath?.();
       fillMissing(imp, 'ext.gpt.adUnitPath', path);
       fillMissing(imp, 'ext.gpt.elementId', slot.getSlotElementId?.());
-      if (typeof slot.getTargetingMap === 'function') fillMissing(imp, 'ext.gpt.slotTargeting', slot.getTargetingMap());
+      try {
+        const slotTargeting = getSlotTargetingMap(slot);
+        if (Object.keys(slotTargeting).length) fillMissing(imp, 'ext.gpt.slotTargeting', slotTargeting);
+      } catch (e) {
+        // Slot targeting is omitted when the slot API is not ready.
+      }
       if (path) {
         fillMissing(imp, 'ext.data.pbadslot', path);
         fillMissing(imp, 'ext.data.adserver', { name: 'gam', adslot: path });
       }
     }
     if (!isGptPubadsDefined()) return;
-    const pubads = window.googletag.pubads();
-    const keys = typeof pubads.getTargetingKeys === 'function' ? pubads.getTargetingKeys() : [];
-    if (!keys.length) return;
-    const pageTargeting: Record<string, string[]> = {};
-    keys.forEach(key => { pageTargeting[key] = pubads.getTargeting(key); });
-    fillMissing(imp, 'ext.gpt.pageTargeting', pageTargeting);
+    const pageTargeting = getPageTargetingMap();
+    if (Object.keys(pageTargeting).length) fillMissing(imp, 'ext.gpt.pageTargeting', pageTargeting);
   } catch (e) {
     // GPT slot data is omitted when the slot API is not ready.
   }

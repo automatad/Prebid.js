@@ -189,6 +189,27 @@ describe('metronBidAdapter', function () {
       }
     });
 
+    it('reads GPT page and slot targeting through the config API', function () {
+      const previous = window.googletag;
+      const slot = {
+        getAdUnitPath: () => '/1234/ad-1',
+        getSlotElementId: () => 'ad-1',
+        getConfig: (key) => key === 'targeting' ? { targeting: { pos: ['atf'] } } : {},
+      };
+      window.googletag = {
+        pubads: () => ({ getSlots: () => [slot] }),
+        getConfig: (key) => key === 'targeting' ? { targeting: { kw: ['news'] } } : {},
+      };
+      try {
+        const data = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data;
+        expect(data.imp[0].ext.gpt.slotTargeting).to.deep.equal({ pos: ['atf'] });
+        expect(data.imp[0].ext.gpt.pageTargeting).to.deep.equal({ kw: ['news'] });
+        expect(data.imp[0].ext.gpt.adUnitPath).to.equal('/1234/ad-1');
+      } finally {
+        window.googletag = previous;
+      }
+    });
+
     it('forwards first-party OpenRTB fields it did not collect', function () {
       const bid = bannerBid({
         userId: { tdid: 'ttd-raw-id' },
