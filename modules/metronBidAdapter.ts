@@ -7,21 +7,17 @@ import { type ExtendedResponse, type BidderSpec, registerBidder } from '../src/a
 import type { BidRequest, BidderRequest } from '../src/adapterManager.js';
 import { getJsonLdKeywords } from '../src/fpd/enrichment.js';
 import { AUDIO, BANNER, NATIVE, VIDEO } from '../src/mediaTypes.js';
-import { getGlobal } from '../src/prebidGlobal.js';
 import { getStorageManager } from '../src/storageManager.js';
 import { deepSetValue, generateUUID, getWindowTop, inIframe, isGptPubadsDefined } from '../src/utils.js';
 import { getAdUnitElement } from '../src/utils/adUnits.js';
-import { getPageTargetingMap, getSlotTargetingMap } from '../src/utils/gptTargeting.js';
 import { isPlainObject } from '../src/utils/objects.js';
 import { getWinDimensions } from '../src/utils/winDimensions.js';
 import { ortbConverter } from '../libraries/ortbConverter/converter.js';
 import { isAutoplayEnabled } from '../libraries/autoplayDetection/autoplay.js';
 import { getBoundingClientRect } from '../libraries/boundingClientRect/boundingClientRect.js';
 import { getConnectionInfo, getConnectionType } from '../libraries/connectionInfo/connectionUtils.js';
-import { detectWalletsPresence } from '../libraries/cryptoUtils/wallets.js';
 import { getDevicePixelRatio } from '../libraries/devicePixelRatio/devicePixelRatio.js';
 import { getGptSlotForAdUnitCode } from '../libraries/gptUtils/gptUtils.js';
-import { getHLen } from '../libraries/navigatorData/navigatorData.js';
 import { getCurrencyFromBidderRequest } from '../libraries/ortb2Utils/currency.js';
 import { getViewability, getViewportOffset, isViewabilityMeasurable } from '../libraries/percentInView/percentInView.js';
 import { getPlacementPositionUtils } from '../libraries/placementPositionInfo/placementPositionInfo.js';
@@ -182,13 +178,6 @@ function addAuctionCounts(imp: ORTBImp, bid: MetronBid) {
   if (Object.keys(auction).length) deepSetValue(imp, 'ext.auction', auction);
 }
 
-const WALLET_GLOBALS = [
-  'ethereum', 'web3', 'cardano', 'BinanceChain', 'solana', 'tron', 'tronLink', 'tronWeb',
-  'starknet_argentX', 'walletLinkExtension', 'coinbaseWalletExtension', '__venom', 'martian',
-  'razor', 'razorWallet', 'ic', 'cosmos', 'ronin', 'starknet_braavos', 'XverseProviders',
-  'compass', 'solflare', 'solflareWalletStandardInitialized', 'sender', 'rainbow',
-];
-
 function addNetwork(request: ORTBRequest) {
   const info = getConnectionInfo();
   if (!info) return;
@@ -217,62 +206,20 @@ function addVisibility(request: ORTBRequest) {
   }
 }
 
-function addPerf(request: ORTBRequest) {
-  try {
-    const timing = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
-    const perf: Record<string, number> = { nowMs: performance.now() };
-    if (timing) {
-      perf.navigationStart = Math.round(performance.timeOrigin + timing.startTime);
-      if (Number.isFinite(timing.responseStart)) perf.ttfbMs = Math.round(timing.responseStart);
-      if (Number.isFinite(timing.domInteractive)) perf.domInteractiveMs = Math.round(timing.domInteractive);
-    }
-    fillMissing(request, 'device.ext.perfTiming', perf);
-  } catch (e) {
-    // Navigation timing is optional.
-  }
-}
-
 function addDeviceClient(request: ORTBRequest) {
-  const nav = topWindow().navigator;
   const pxratio = getDevicePixelRatio();
   if (typeof pxratio === 'number' && Number.isFinite(pxratio)) fillMissing(request, 'device.pxratio', pxratio);
   addNetwork(request);
   fillMissing(request, 'device.geo.utcoffset', -new Date().getTimezoneOffset());
   fillMissing(request, 'device.ext.timezone', getTimeZone());
   fillMissing(request, 'device.ext.timezoneOffset', new Date().getTimezoneOffset());
-  const historyLength = getHLen();
-  if (typeof historyLength === 'number') fillMissing(request, 'device.ext.historyLength', historyLength);
   fillMissing(request, 'device.ext.webdriver', {
     navigatorWebdriver: isWebdriverEnabled(),
     seleniumDetected: isSeleniumDetected(),
   });
   fillMissing(request, 'device.js', 1);
   fillMissing(request, 'device.ext.clientTimestamp', Math.floor(Date.now() / 1000));
-  if (nav?.language) fillMissing(request, 'device.langb', nav.language);
-  if (nav?.languages?.length) fillMissing(request, 'device.ext.languages', Array.from(nav.languages));
-  if (nav) {
-    fillMissing(request, 'device.ext.hardware', definedRecord({
-      maxTouchPoints: nav.maxTouchPoints,
-      ontouchstart: 'ontouchstart' in topWindow(),
-      platform: nav.platform,
-      vendor: nav.vendor,
-      cookieEnabled: nav.cookieEnabled,
-    }));
-  }
   addVisibility(request);
-  addPerf(request);
-}
-
-function walletSignal() {
-  let providers: string[] = [];
-  try {
-    const win = topWindow() as Window & Record<string, unknown>;
-    providers = WALLET_GLOBALS.filter(name => typeof win[name] !== 'undefined');
-  } catch (e) {
-    // Provider names stay empty when the top window cannot be read.
-  }
-  const hasWallet = providers.length > 0 || detectWalletsPresence() === 1;
-  return { hasWallet, providers };
 }
 
 function adDensity(): { servedAdsCount: number, adsTotalSurface: number } | undefined {
@@ -332,8 +279,6 @@ function addPageSignals(request: ORTBRequest, bidderRequest: BidderRequest<typeo
     const jsonLd = getJsonLdKeywords();
     if (jsonLd?.length) detail.jsonLdKeywords = jsonLd;
     if (doc.characterSet) detail.charset = doc.characterSet;
-    const nodes = doc.getElementsByTagName('*').length;
-    if (nodes) detail.domComplexity = nodes;
     const scrollWidth = getWinDimensions().document?.documentElement?.scrollWidth;
     const scrollHeight = getWinDimensions().document?.documentElement?.scrollHeight;
     if (scrollWidth || scrollHeight) detail.pageDimensions = { scrollWidth, scrollHeight };
@@ -369,9 +314,6 @@ function addClientSignals(request: ORTBRequest, bidderRequest: BidderRequest<typ
   addPageSignals(request, bidderRequest);
   promoteOrtb26(request);
 
-  const wallets = walletSignal();
-  fillMissing(request, 'user.ext.wallets', wallets);
-  fillMissing(request, 'ext.wallets', wallets.hasWallet ? 1 : 0);
   const rawIds = bids.map(bid => (bid as MetronBid & { userId?: object }).userId).find(isPlainObject);
   if (rawIds) fillMissing(request, 'user.ext.rawUserIds', rawIds);
   const storedUserId = metronUserId(bidderRequest.bidderCode);
@@ -395,8 +337,6 @@ function addClientSignals(request: ORTBRequest, bidderRequest: BidderRequest<typ
   fillMissing(request, 'ext.prebid.bidderRequestId', bidderRequest.bidderRequestId);
   fillMissing(request, 'ext.prebid.pageViewId', bidderRequest.pageViewId);
   fillMissing(request, 'ext.prebid.auctionStart', auctionStart);
-  const installed = getGlobal().installedModules;
-  if (installed?.length) fillMissing(request, 'ext.prebid.runtime.installedModules', installed.slice());
   const adUnits = new Set(bids.map(bid => bid.adUnitCode).filter(Boolean));
   if (adUnits.size) fillMissing(request, 'ext.prebid.runtime.adUnitCount', adUnits.size);
 }
@@ -438,7 +378,8 @@ function metronUserId(bidderCode: string): string {
   if (!userIdAllowed(bidderCode)) return '';
   try {
     const existing = readStoredUserId();
-    const id = existing || generateUUID();
+    if (existing) return existing;
+    const id = generateUUID();
     writeStoredUserId(id);
     return readStoredUserId() === id ? id : '';
   } catch (e) {
@@ -500,20 +441,8 @@ function addGpt(imp: ORTBImp, bid: MetronBid) {
       const path = slot.getAdUnitPath?.();
       fillMissing(imp, 'ext.gpt.adUnitPath', path);
       fillMissing(imp, 'ext.gpt.elementId', slot.getSlotElementId?.());
-      try {
-        const slotTargeting = getSlotTargetingMap(slot);
-        if (Object.keys(slotTargeting).length) fillMissing(imp, 'ext.gpt.slotTargeting', slotTargeting);
-      } catch (e) {
-        // Slot targeting is omitted when the slot API is not ready.
-      }
-      if (path) {
-        fillMissing(imp, 'ext.data.pbadslot', path);
-        fillMissing(imp, 'ext.data.adserver', { name: 'gam', adslot: path });
-      }
+      if (path) fillMissing(imp, 'ext.data.adserver', { name: 'gam', adslot: path });
     }
-    if (!isGptPubadsDefined()) return;
-    const pageTargeting = getPageTargetingMap();
-    if (Object.keys(pageTargeting).length) fillMissing(imp, 'ext.gpt.pageTargeting', pageTargeting);
   } catch (e) {
     // GPT slot data is omitted when the slot API is not ready.
   }
@@ -541,11 +470,19 @@ const isBidRequestValid: BidderSpec<typeof BIDDER_CODE>['isBidRequestValid'] = (
 };
 
 const buildRequests: BidderSpec<typeof BIDDER_CODE>['buildRequests'] = (validBidRequests, bidderRequest) => {
-  return {
-    method: 'POST',
+  const groups = new Map<string, MetronBid[]>();
+  validBidRequests.forEach(bid => {
+    const id = paramString(bid, 'metronId') || '';
+    const group = groups.get(id);
+    if (group) group.push(bid);
+    else groups.set(id, [bid]);
+  });
+  const requests = Array.from(groups.values()).map(bids => ({
+    method: 'POST' as const,
     url: ENDPOINT,
-    data: converter.toORTB({ bidRequests: validBidRequests, bidderRequest }),
-  };
+    data: converter.toORTB({ bidRequests: bids, bidderRequest }),
+  }));
+  return requests.length === 1 ? requests[0] : requests;
 };
 
 const interpretResponse: BidderSpec<typeof BIDDER_CODE>['interpretResponse'] = (serverResponse, request) => {

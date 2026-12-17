@@ -94,18 +94,35 @@ describe('metronBidAdapter', function () {
   });
 
   describe('buildRequests', function () {
-    it('stores a metron user id and sends the same id on the next request', function () {
+    it('stores a metron user id once and sends the same id on the next request', function () {
       const previous = getGlobal().bidderSettings;
+      const setCookie = storage.setCookie;
+      const setLocal = storage.setDataInLocalStorage;
       getGlobal().bidderSettings = { metron: { storageAllowed: true } };
+      let writes = 0;
+      storage.setCookie = function () {
+        writes += 1;
+        return setCookie.apply(storage, arguments);
+      };
+      storage.setDataInLocalStorage = function () {
+        writes += 1;
+        return setLocal.apply(storage, arguments);
+      };
       try {
         storage.removeDataFromLocalStorage(USER_ID_KEY);
         storage.setCookie(USER_ID_KEY, '', 'Thu, 01 Jan 1970 00:00:00 GMT', 'Lax');
+        writes = 0;
         const first = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data.user.ext.metronId;
         expect(first).to.be.a('string').and.match(/^[0-9a-f-]{36}$/);
         expect(storage.getDataFromLocalStorage(USER_ID_KEY)).to.equal(first);
+        const written = writes;
+        expect(written).to.be.above(0);
         const second = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data.user.ext.metronId;
         expect(second).to.equal(first);
+        expect(writes).to.equal(written);
       } finally {
+        storage.setCookie = setCookie;
+        storage.setDataInLocalStorage = setLocal;
         storage.removeDataFromLocalStorage(USER_ID_KEY);
         storage.setCookie(USER_ID_KEY, '', 'Thu, 01 Jan 1970 00:00:00 GMT', 'Lax');
         getGlobal().bidderSettings = previous;
@@ -142,17 +159,18 @@ describe('metronBidAdapter', function () {
       expect(data.device.pxratio).to.be.a('number');
       expect(data.device.geo.utcoffset).to.equal(-new Date().getTimezoneOffset());
       expect(data.device.ext.timezone).to.be.a('string').and.not.empty;
-      expect(data.device.ext.historyLength).to.be.a('number');
+      expect(data.device.ext.historyLength).to.equal(undefined);
       expect(data.device.ext.webdriver.navigatorWebdriver).to.be.a('boolean');
       expect(data.device.ext.webdriver.seleniumDetected).to.be.a('boolean');
       expect(data.device.js).to.equal(1);
       expect(data.device.ext.timezoneOffset).to.equal(new Date().getTimezoneOffset());
       expect(data.device.ext.clientTimestamp).to.be.a('number');
       expect(data.device.ext.visibilityState).to.be.a('string');
-      expect(data.device.ext.perfTiming.nowMs).to.be.a('number');
-      expect(data.user.ext.wallets.hasWallet).to.be.a('boolean');
-      expect(data.user.ext.wallets.providers).to.be.an('array');
-      expect(data.ext.wallets).to.equal(data.user.ext.wallets.hasWallet ? 1 : 0);
+      expect(data.device.ext.perfTiming).to.equal(undefined);
+      expect(data.user.ext.wallets).to.equal(undefined);
+      expect(data.ext.wallets).to.equal(undefined);
+      expect(data.ext.prebid.runtime.installedModules).to.equal(undefined);
+      expect(data.ext.prebid.runtime.adUnitCount).to.equal(1);
       expect(data.ext.auctionElapsedMs).to.be.a('number');
       expect(data.ext.prebid.channel).to.deep.equal({ name: 'pbjs', version: '$prebid.version$' });
       expect(data.ext.prebid.adapter).to.equal('metron');
@@ -189,25 +207,42 @@ describe('metronBidAdapter', function () {
       }
     });
 
-    it('reads GPT page and slot targeting through the config API', function () {
+    it('sends the GPT slot path and not targeting or pbadslot', function () {
       const previous = window.googletag;
       const slot = {
         getAdUnitPath: () => '/1234/ad-1',
         getSlotElementId: () => 'ad-1',
-        getConfig: (key) => key === 'targeting' ? { targeting: { pos: ['atf'] } } : {},
+        getTargetingKeys: () => ['hb_pb', 'kw'],
+        getTargeting: (key) => key === 'hb_pb' ? ['1.20'] : ['news'],
       };
       window.googletag = {
         pubads: () => ({ getSlots: () => [slot] }),
-        getConfig: (key) => key === 'targeting' ? { targeting: { kw: ['news'] } } : {},
+        getTargetingKeys: () => ['hb_bidder'],
+        getTargeting: () => ['other'],
       };
       try {
-        const data = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data;
-        expect(data.imp[0].ext.gpt.slotTargeting).to.deep.equal({ pos: ['atf'] });
-        expect(data.imp[0].ext.gpt.pageTargeting).to.deep.equal({ kw: ['news'] });
-        expect(data.imp[0].ext.gpt.adUnitPath).to.equal('/1234/ad-1');
+        const imp = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data.imp[0];
+        expect(imp.ext.gpt.adUnitPath).to.equal('/1234/ad-1');
+        expect(imp.ext.gpt.elementId).to.equal('ad-1');
+        expect(imp.ext.gpt.slotTargeting).to.equal(undefined);
+        expect(imp.ext.gpt.pageTargeting).to.equal(undefined);
+        expect(imp.ext.data.pbadslot).to.equal(undefined);
       } finally {
         window.googletag = previous;
       }
+    });
+
+    it('sends one request per metronId', function () {
+      const first = bannerBid({ bidId: 'bid-a', adUnitCode: 'ad-a', params: { metronId: 'account-a', placementId: 'pl-a' } });
+      const second = bannerBid({ bidId: 'bid-b', adUnitCode: 'ad-b', params: { metronId: 'account-b', placementId: 'pl-b' } });
+      const requests = spec.buildRequests([first, second], bidderRequest([first, second]));
+      expect(requests).to.be.an('array').with.length(2);
+      const ids = requests.map(request => request.data.ext.metron.metronId).sort();
+      expect(ids).to.deep.equal(['account-a', 'account-b']);
+      requests.forEach(request => {
+        expect(request.data.imp).to.have.length(1);
+        expect(request.data.site.publisher.id).to.equal(request.data.ext.metron.metronId);
+      });
     });
 
     it('forwards first-party OpenRTB fields it did not collect', function () {

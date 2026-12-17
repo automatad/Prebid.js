@@ -6,8 +6,8 @@ biddercode: metron
 pbjs: true
 pbs: false
 media_types: banner, video, native, audio
-gdpr_supported: true
-tcfeu_supported: true
+gdpr_supported: false
+tcfeu_supported: false
 usp_supported: true
 gpp_supported: true
 schain_supported: true
@@ -33,15 +33,15 @@ The request keeps every first-party field already on `bidderRequest.ortb2` and e
 
 Banner, video, native, and audio are sent together when the ad unit declares more than one. Video parameters are read from `mediaTypes.video`. Audio parameters are read from `mediaTypes.audio`.
 
-When the browser can supply them, and the publisher has not already set them, the adapter also adds `imp.displaymanager`, slot counters, GPT slot path and targeting, slot geometry, muted-autoplay support, page detail (title, description, Open Graph, canonical URL, frame stack), device pixel ratio, connection, timezone, touch and platform details, visibility, navigation timing, webdriver, and wallet presence. IP address and precise location are not created here.
+When the browser can supply them, and the publisher has not already set them, the adapter also adds `imp.displaymanager`, slot counters, the GPT slot path, slot geometry, muted-autoplay support, page detail (title, description, Open Graph, canonical URL, frame stack), device pixel ratio, connection, timezone, visibility, and webdriver. IP address, precise location, GPT targeting key-values, and `pbadslot` are not created here.
 
 Instream bids return VAST XML in `adm` and, when the seat bid includes `nurl`, a VAST URL. A video seat bid uses OpenRTB `mtype` `2`. Outstream playback uses the renderer on the ad unit.
 
-There is no GVL id and no user sync.
+There is no GVL id and no user sync. With Prebid's default TCF control, the bidder is not called when GDPR applies unless the publisher adds a vendor exception.
 
 ### Device storage
 
-The adapter stores one identifier, `metron_uid`, on the publisher's origin: a first-party cookie (1 year, `SameSite=Lax`) and the same value in `localStorage`. It is created only when storage is allowed and both `transmitEids` and `transmitUfpd` are allowed for `metron`. The value is sent as `user.ext.metronId`. It is not shared across sites.
+The adapter stores one identifier, `metron_uid`, on the publisher's origin: a first-party cookie (1 year, `SameSite=Lax`) and the same value in `localStorage`. It is written once, when storage is allowed, no value is already stored, and both `transmitEids` and `transmitUfpd` are allowed for `metron`. Later requests read that value and send it as `user.ext.metronId`. It is not shared across sites.
 
 If device storage is restricted, allow it for this bidder:
 
