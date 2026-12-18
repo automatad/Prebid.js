@@ -22,10 +22,10 @@ import { isSeleniumDetected, isWebdriverEnabled } from '../libraries/webdriver/w
 import type { ORTBImp, ORTBRequest } from '../src/types/ortb/request.d.ts';
 
 /**
- * `metronId` is required. Optional `placementId` is sent as `imp.ext.placementId` and fills an empty `imp.tagid`.
+ * `siteId` is required. Optional `placementId` is sent as `imp.ext.placementId` and fills an empty `imp.tagid`.
  */
 export interface MetronBidParams {
-  metronId: string;
+  siteId: string;
   placementId?: string;
 }
 
@@ -36,6 +36,7 @@ declare module '../src/adUnits' {
 }
 
 const BIDDER_CODE = 'metron';
+const GVLID = 1464;
 const ENDPOINT = 'https://bid.mtrnx.com/v1/request';
 const USER_ID_KEY = 'metron_uid';
 const USER_ID_MAX_AGE_MS = 365 * 24 * 60 * 60 * 1000;
@@ -109,9 +110,9 @@ function paramString(bid: MetronBid, key: keyof MetronBidParams): string | undef
   return typeof value === 'string' && value ? value : undefined;
 }
 
-function metronIdOf(bids: MetronBid[]): string | undefined {
+function siteIdOf(bids: MetronBid[]): string | undefined {
   for (const bid of bids) {
-    const id = paramString(bid, 'metronId');
+    const id = paramString(bid, 'siteId');
     if (id) return id;
   }
 }
@@ -246,11 +247,25 @@ function addPageSignals(request: ORTBRequest, bidderRequest: BidderRequest<typeo
   fillMissing(request, 'site.ext.pageDetail', detail);
 }
 
+function addConsent(request: ORTBRequest, bidderRequest: BidderRequest<typeof BIDDER_CODE>) {
+  const gdpr = bidderRequest.gdprConsent;
+  if (gdpr) {
+    if (typeof gdpr.gdprApplies === 'boolean') fillMissing(request, 'regs.ext.gdpr', gdpr.gdprApplies ? 1 : 0);
+    if (gdpr.consentString) fillMissing(request, 'user.ext.consent', gdpr.consentString);
+  }
+  if (bidderRequest.uspConsent) fillMissing(request, 'regs.ext.us_privacy', bidderRequest.uspConsent);
+  const gpp = bidderRequest.gppConsent;
+  if (gpp?.gppString) fillMissing(request, 'regs.gpp', gpp.gppString);
+  if (gpp?.applicableSections?.length) fillMissing(request, 'regs.gpp_sid', gpp.applicableSections);
+}
+
 function promoteOrtb26(request: ORTBRequest) {
   const schain = readPath(request, 'source.ext.schain');
   if (schain) fillMissing(request, 'source.schain', schain);
   const eids = readPath(request, 'user.ext.eids');
   if (eids) fillMissing(request, 'user.eids', eids);
+  const consent = readPath(request, 'user.ext.consent');
+  if (consent) fillMissing(request, 'user.consent', consent);
   const gdpr = readPath(request, 'regs.ext.gdpr');
   if (gdpr != null) fillMissing(request, 'regs.gdpr', gdpr);
   const usPrivacy = readPath(request, 'regs.ext.us_privacy');
@@ -264,10 +279,11 @@ function promoteOrtb26(request: ORTBRequest) {
 function addClientSignals(request: ORTBRequest, bidderRequest: BidderRequest<typeof BIDDER_CODE>, bids: MetronBid[]) {
   addDeviceClient(request);
   const section = clientSection(request);
-  const metronId = metronIdOf(bids);
-  fillMissing(request, 'ext.metron.metronId', metronId);
-  fillMissing(request, `${section}.publisher.id`, metronId);
+  const siteId = siteIdOf(bids);
+  fillMissing(request, 'ext.metron.siteId', siteId);
+  fillMissing(request, `${section}.publisher.id`, siteId);
   addPageSignals(request, bidderRequest);
+  addConsent(request, bidderRequest);
   promoteOrtb26(request);
   if (request.user) delete request.user.buyeruid;
 
@@ -379,13 +395,13 @@ function addImpSignals(imp: ORTBImp, bid: MetronBid) {
 const isBidRequestValid: BidderSpec<typeof BIDDER_CODE>['isBidRequestValid'] = (bid) => {
   const mediaTypes = bid.mediaTypes;
   const hasMedia = !!(mediaTypes?.banner || mediaTypes?.video || mediaTypes?.native || mediaTypes?.audio);
-  return hasMedia && !!paramString(bid, 'metronId');
+  return hasMedia && !!paramString(bid, 'siteId');
 };
 
 const buildRequests: BidderSpec<typeof BIDDER_CODE>['buildRequests'] = (validBidRequests, bidderRequest) => {
   const groups = new Map<string, MetronBid[]>();
   validBidRequests.forEach(bid => {
-    const id = paramString(bid, 'metronId') || '';
+    const id = paramString(bid, 'siteId') || '';
     const group = groups.get(id);
     if (group) group.push(bid);
     else groups.set(id, [bid]);
@@ -406,6 +422,7 @@ const interpretResponse: BidderSpec<typeof BIDDER_CODE>['interpretResponse'] = (
 
 export const spec: BidderSpec<typeof BIDDER_CODE> = {
   code: BIDDER_CODE,
+  gvlid: GVLID,
   disclosureURL: 'local://modules/metronBidAdapterDisclosure.json',
   supportedMediaTypes: [BANNER, VIDEO, NATIVE, AUDIO],
   isBidRequestValid,

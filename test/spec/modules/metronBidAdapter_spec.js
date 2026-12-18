@@ -11,7 +11,7 @@ function bannerBid(extra = {}) {
     adUnitCode: 'ad-1',
     bidder: 'metron',
     mediaTypes: { banner: { sizes: [[300, 250]] } },
-    params: { metronId: 'm-1', placementId: 'pl-1' },
+    params: { siteId: 'm-1', placementId: 'pl-1' },
     bidRequestsCount: 4,
     bidderRequestsCount: 2,
     bidderWinsCount: 1,
@@ -67,6 +67,10 @@ function built(bid = bannerBid(), request = bidderRequest([bid])) {
 }
 
 describe('metronBidAdapter', function () {
+  it('reuses the Mile GVL id', function () {
+    expect(spec.gvlid).to.equal(1464);
+  });
+
   describe('isBidRequestValid', function () {
     it('accepts banner, video, native, and audio', function () {
       expect(spec.isBidRequestValid(bannerBid())).to.equal(true);
@@ -83,13 +87,13 @@ describe('metronBidAdapter', function () {
 
     it('rejects a bid with no banner, video, native, or audio', function () {
       expect(spec.isBidRequestValid(bannerBid({ mediaTypes: {} }))).to.equal(false);
-      expect(spec.isBidRequestValid({ params: { metronId: 'm-1', placementId: 'pl-1' } })).to.equal(false);
+      expect(spec.isBidRequestValid({ params: { siteId: 'm-1', placementId: 'pl-1' } })).to.equal(false);
     });
 
-    it('requires metronId and allows a missing placementId', function () {
-      expect(spec.isBidRequestValid(bannerBid({ params: { metronId: 'm-1' } }))).to.equal(true);
+    it('requires siteId and allows a missing placementId', function () {
+      expect(spec.isBidRequestValid(bannerBid({ params: { siteId: 'm-1' } }))).to.equal(true);
       expect(spec.isBidRequestValid(bannerBid({ params: { placementId: 'pl-1' } }))).to.equal(false);
-      expect(spec.isBidRequestValid(bannerBid({ params: { metronId: '', placementId: 'pl-1' } }))).to.equal(false);
+      expect(spec.isBidRequestValid(bannerBid({ params: { siteId: '', placementId: 'pl-1' } }))).to.equal(false);
     });
   });
 
@@ -138,6 +142,25 @@ describe('metronBidAdapter', function () {
       expect(request.method).to.equal('POST');
       expect(request.url).to.equal(ENDPOINT);
       expect(request.data).to.be.an('object');
+    });
+
+    it('forwards GDPR, US Privacy, and GPP from the bidder request', function () {
+      const bid = bannerBid();
+      const request = bidderRequest([bid]);
+      delete request.ortb2.user.ext.consent;
+      delete request.ortb2.regs.ext.gdpr;
+      request.gdprConsent = { gdprApplies: true, consentString: 'CONSENT' };
+      request.uspConsent = '1YNN';
+      request.gppConsent = { gppString: 'DBACNYA', applicableSections: [2, 7] };
+      const data = spec.buildRequests([bid], request).data;
+      expect(data.regs.ext.gdpr).to.equal(1);
+      expect(data.regs.gdpr).to.equal(1);
+      expect(data.user.ext.consent).to.equal('CONSENT');
+      expect(data.user.consent).to.equal('CONSENT');
+      expect(data.regs.ext.us_privacy).to.equal('1YNN');
+      expect(data.regs.us_privacy).to.equal('1YNN');
+      expect(data.regs.gpp).to.equal('DBACNYA');
+      expect(data.regs.gpp_sid).to.deep.equal([2, 7]);
     });
 
     it('keeps ortb2 page, device, eids, schain, consent, and gpid', function () {
@@ -251,16 +274,16 @@ describe('metronBidAdapter', function () {
       }
     });
 
-    it('sends one request per metronId', function () {
-      const first = bannerBid({ bidId: 'bid-a', adUnitCode: 'ad-a', params: { metronId: 'account-a', placementId: 'pl-a' } });
-      const second = bannerBid({ bidId: 'bid-b', adUnitCode: 'ad-b', params: { metronId: 'account-b', placementId: 'pl-b' } });
+    it('sends one request per siteId', function () {
+      const first = bannerBid({ bidId: 'bid-a', adUnitCode: 'ad-a', params: { siteId: 'account-a', placementId: 'pl-a' } });
+      const second = bannerBid({ bidId: 'bid-b', adUnitCode: 'ad-b', params: { siteId: 'account-b', placementId: 'pl-b' } });
       const requests = spec.buildRequests([first, second], bidderRequest([first, second]));
       expect(requests).to.be.an('array').with.length(2);
-      const ids = requests.map(request => request.data.ext.metron.metronId).sort();
+      const ids = requests.map(request => request.data.ext.metron.siteId).sort();
       expect(ids).to.deep.equal(['account-a', 'account-b']);
       requests.forEach(request => {
         expect(request.data.imp).to.have.length(1);
-        expect(request.data.site.publisher.id).to.equal(request.data.ext.metron.metronId);
+        expect(request.data.site.publisher.id).to.equal(request.data.ext.metron.siteId);
       });
     });
 
@@ -474,24 +497,24 @@ describe('metronBidAdapter', function () {
       });
     }
 
-    it('sends metronId and placementId without replacing first-party publisher id or tagid', function () {
-      const withParam = bannerBid({ params: { metronId: 'm-9', placementId: 'pl-9' } });
+    it('sends siteId and placementId without replacing first-party publisher id or tagid', function () {
+      const withParam = bannerBid({ params: { siteId: 'm-9', placementId: 'pl-9' } });
       const filled = spec.buildRequests([withParam], bidderRequest([withParam])).data;
-      expect(filled.ext.metron.metronId).to.equal('m-9');
+      expect(filled.ext.metron.siteId).to.equal('m-9');
       expect(filled.site.publisher.id).to.equal('m-9');
       expect(filled.imp[0].ext.placementId).to.equal('pl-9');
       expect(filled.imp[0].tagid).to.equal('pl-9');
 
-      const kept = bannerBid({ params: { metronId: 'm-9', placementId: 'pl-9' }, ortb2Imp: { tagid: 'from-fpd' } });
+      const kept = bannerBid({ params: { siteId: 'm-9', placementId: 'pl-9' }, ortb2Imp: { tagid: 'from-fpd' } });
       const request = bidderRequest([kept]);
       request.ortb2.site.publisher = { id: 'pub-from-fpd' };
       const data = spec.buildRequests([kept], request).data;
-      expect(data.ext.metron.metronId).to.equal('m-9');
+      expect(data.ext.metron.siteId).to.equal('m-9');
       expect(data.site.publisher.id).to.equal('pub-from-fpd');
       expect(data.imp[0].ext.placementId).to.equal('pl-9');
       expect(data.imp[0].tagid).to.equal('from-fpd');
 
-      const withoutPlacement = bannerBid({ params: { metronId: 'm-9' } });
+      const withoutPlacement = bannerBid({ params: { siteId: 'm-9' } });
       const omitted = spec.buildRequests([withoutPlacement], bidderRequest([withoutPlacement])).data.imp[0];
       expect(omitted.ext.placementId).to.equal(undefined);
       expect(omitted.tagid).to.equal(undefined);

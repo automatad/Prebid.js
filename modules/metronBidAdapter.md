@@ -6,8 +6,9 @@ biddercode: metron
 pbjs: true
 pbs: false
 media_types: banner, video, native, audio
-gdpr_supported: false
-tcfeu_supported: false
+gvl_id: 1464
+gdpr_supported: true
+tcfeu_supported: true
 usp_supported: true
 gpp_supported: true
 schain_supported: true
@@ -37,11 +38,11 @@ When the browser can supply them, and the publisher has not already set them, th
 
 Instream bids return VAST XML in `adm` and, when the seat bid includes `nurl`, a VAST URL. A video seat bid uses OpenRTB `mtype` `2`. Outstream playback uses the renderer on the ad unit.
 
-There is no GVL id and no user sync. With Prebid's default TCF control, the bidder is not called when GDPR applies unless the publisher adds a vendor exception.
+Metron reuses GVL ID 1464. With Prebid's default TCF control, the bid request and device storage are allowed when GDPR applies and vendor 1464 has a legal basis. GDPR, US Privacy, GPP, and COPPA on the bidder request are forwarded. There is no user sync.
 
 ### Device storage
 
-The adapter stores one identifier, `metron_uid`, on the publisher's origin: a first-party cookie (1 year, `SameSite=Lax`) and the same value in `localStorage`. It is written once, when storage is allowed, no value is already stored, and both `transmitEids` and `transmitUfpd` are allowed for `metron`. Later requests read that value and send it as `user.ext.metronId`, which is the stored user id and not the account id in `ext.metron.metronId`. A stored value replaces a publisher `user.ext.metronId`. It is not shared across sites.
+The adapter stores one identifier, `metron_uid`, on the publisher's origin: a first-party cookie (1 year, `SameSite=Lax`) and the same value in `localStorage`. It is written once, when storage is allowed, no value is already stored, and both `transmitEids` and `transmitUfpd` are allowed for `metron`. Later requests read that value and send it as `user.ext.metronId`, which is the stored user id and not the site id in `ext.metron.siteId`. A stored value replaces a publisher `user.ext.metronId`. It is not shared across sites.
 
 If device storage is restricted, allow it for this bidder:
 
@@ -60,7 +61,7 @@ The key is disclosed in `metadata/disclosures/modules/metronBidAdapterDisclosure
 {: .table .table-bordered .table-striped }
 | Name | Scope | Description | Example | Type |
 |---|---|---|---|---|
-| `metronId` | required | Metron account id. Sent as `ext.metron.metronId`. Also used as `site.publisher.id` (or `app` / `dooh` publisher.id) when first-party data has none. | `'m-1'` | `string` |
+| `siteId` | required | Metron site id. Sent as `ext.metron.siteId`. Also used as `site.publisher.id` (or `app` / `dooh` publisher.id) when first-party data has none. | `'m-1'` | `string` |
 | `placementId` | optional | Metron placement id. Sent as `imp.ext.placementId`. Also used as `imp.tagid` when the impression has none. | `'pl-1'` | `string` |
 
 ### Test Parameters — Banner
@@ -76,7 +77,7 @@ var adUnits = [{
   bids: [{
     bidder: 'metron',
     params: {
-      metronId: 'm-1',
+      siteId: 'm-1',
       placementId: 'pl-1'
     }
   }]
@@ -104,7 +105,7 @@ var adUnits = [{
   bids: [{
     bidder: 'metron',
     params: {
-      metronId: 'm-1',
+      siteId: 'm-1',
       placementId: 'pl-1'
     }
   }]
@@ -126,7 +127,7 @@ var adUnits = [{
   bids: [{
     bidder: 'metron',
     params: {
-      metronId: 'm-1',
+      siteId: 'm-1',
       placementId: 'pl-1'
     }
   }]
@@ -146,7 +147,7 @@ var adUnits = [{
   bids: [{
     bidder: 'metron',
     params: {
-      metronId: 'm-1',
+      siteId: 'm-1',
       placementId: 'pl-1'
     }
   }]
