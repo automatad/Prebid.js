@@ -7,7 +7,8 @@ import { type ExtendedResponse, type BidderSpec, registerBidder } from '../src/a
 import type { BidRequest, BidderRequest } from '../src/adapterManager.js';
 import { BANNER } from '../src/mediaTypes.js';
 import { getStorageManager } from '../src/storageManager.js';
-import { deepSetValue, generateUUID, getWindowTop, inIframe } from '../src/utils.js';
+import { ajax } from '../src/ajax.js';
+import { deepSetValue, generateUUID, getWindowTop, inIframe, runBackgroundTask } from '../src/utils.js';
 import { getAdUnitElement } from '../src/utils/adUnits.js';
 import { isPlainObject } from '../src/utils/objects.js';
 import { getWinDimensions } from '../src/utils/winDimensions.js';
@@ -44,11 +45,17 @@ const ENDPOINT = 'https://bid.mtrnx.com/v1/request';
 const USER_SYNC_PAGE = 'https://scripts.mtrnx.com/user-sync/load-cookie.html';
 const COOKIE_SYNC_ENDPOINT = 'https://bid.mtrnx.com/cookie_sync';
 const MAX_SYNC_BIDDERS = 10;
+const ANALYTICS_ENDPOINT = 'https://e01.atmtd.com/bidanalytics-event/json';
 const USER_ID_KEY = 'metron_uid';
 const USER_ID_MAX_AGE_MS = 365 * 24 * 60 * 60 * 1000;
 
 // True until a response answers ext.metron.syncBidders. One list per page is enough.
 export const syncControl = { pending: true };
+
+export const dep = {
+  ajax,
+  schedule: runBackgroundTask,
+};
 
 export const storage = getStorageManager({ bidderCode: BIDDER_CODE });
 const DEFAULT_TTL = 300;
@@ -461,6 +468,124 @@ export function installCreativeApi(win: Window = window): MetronCreativeApi {
   return api;
 }
 
+const EVENT = {
+  request: 'metron-bidder-request',
+  bids: 'metron-bidder-bids',
+  win: 'metron-bidder-win-notify',
+  render: 'metron-bidder-render',
+  billable: 'metron-bidder-billable',
+  timeout: 'metron-bidder-timeout',
+} as const;
+
+type TraceEvent = {
+  eventType: string;
+  bidder: typeof BIDDER_CODE;
+  isPBS: false;
+  timestamp: number;
+  auctionID?: string;
+  adUnitCode?: string;
+  cpm?: number;
+  winningSize?: string;
+  winningBidder?: string;
+  siteUID?: string;
+  page?: string;
+  site?: string;
+  pageViewID?: string;
+  configuredTimeout?: number;
+  metaData?: { impressionID: string[] };
+  arbitraryData?: string;
+};
+
+// The bid request itself does not carry the Prebid auction id. This joins that id to the OpenRTB body until the response comes back.
+const requestTrace = new WeakMap<object, { auctionID?: string, pageViewID?: string, siteUID?: string, page?: string, site?: string }>();
+
+function sendEvents(events: TraceEvent[]) {
+  if (!events.length) return;
+  const body = JSON.stringify(events);
+  dep.schedule(() => {
+    dep.ajax(ANALYTICS_ENDPOINT, undefined, body, { method: 'POST', keepalive: true });
+  });
+}
+
+function impressionIDs(ids: Array<string | undefined>): string[] {
+  return ids.filter((id): id is string => typeof id === 'string' && id.length > 0);
+}
+
+function traceEvent(eventType: string, fields: Omit<TraceEvent, 'eventType' | 'bidder' | 'isPBS' | 'timestamp'>): TraceEvent {
+  return { eventType, bidder: BIDDER_CODE, isPBS: false, timestamp: Date.now(), ...fields };
+}
+
+function rememberRequest(ortb: ORTBRequest, bidderRequest: BidderRequest<typeof BIDDER_CODE>, bids: MetronBid[]) {
+  const site = clientSection(ortb) === 'site' ? ortb.site : undefined;
+  requestTrace.set(ortb, {
+    auctionID: bidderRequest.auctionId,
+    pageViewID: bidderRequest.pageViewId,
+    siteUID: siteIdOf(bids),
+    page: site?.page || bidderRequest.refererInfo?.page || undefined,
+    site: site?.domain || bidderRequest.refererInfo?.domain || undefined,
+  });
+}
+
+function requestEvent(ortb: ORTBRequest, bids: MetronBid[]): TraceEvent {
+  const trace = requestTrace.get(ortb) || {};
+  return traceEvent(EVENT.request, {
+    auctionID: trace.auctionID,
+    pageViewID: trace.pageViewID,
+    siteUID: trace.siteUID,
+    page: trace.page,
+    site: trace.site,
+    adUnitCode: bids.length === 1 ? bids[0].adUnitCode : undefined,
+    metaData: { impressionID: impressionIDs(bids.map(bid => bid.bidId)) },
+    arbitraryData: JSON.stringify(bids.map(bid => ({ impressionID: bid.bidId, adUnitCode: bid.adUnitCode }))),
+  });
+}
+
+function stampBidTrace(bid: { meta?: object, requestId?: string }, ortb: ORTBRequest) {
+  const trace = requestTrace.get(ortb);
+  if (!trace) return;
+  const meta = (bid.meta || {}) as Record<string, unknown>;
+  if (meta.siteUID == null && trace.siteUID) meta.siteUID = trace.siteUID;
+  if (meta.page == null && trace.page) meta.page = trace.page;
+  if (meta.domain == null && trace.site) meta.domain = trace.site;
+  bid.meta = meta;
+}
+
+function bidsEvent(ortb: ORTBRequest, bids: Array<{ requestId?: string, cpm?: number, width?: number, height?: number, adUnitCode?: string }>): TraceEvent {
+  const trace = requestTrace.get(ortb) || {};
+  return traceEvent(EVENT.bids, {
+    auctionID: trace.auctionID,
+    pageViewID: trace.pageViewID,
+    siteUID: trace.siteUID,
+    page: trace.page,
+    site: trace.site,
+    cpm: bids[0]?.cpm,
+    metaData: { impressionID: impressionIDs(bids.map(bid => bid.requestId)) },
+    arbitraryData: JSON.stringify(bids.map(bid => ({
+      impressionID: bid.requestId,
+      adUnitCode: bid.adUnitCode,
+      cpm: bid.cpm,
+      w: bid.width,
+      h: bid.height,
+    }))),
+  });
+}
+
+function outcomeEvent(eventType: string, bid: { auctionId?: string, requestId?: string, adUnitCode?: string, cpm?: number, width?: number, height?: number, meta?: object }): TraceEvent {
+  const meta = (bid.meta || {}) as { siteUID?: string, page?: string, domain?: string, demandSource?: string };
+  const size = bid.width && bid.height ? `${bid.width}x${bid.height}` : undefined;
+  return traceEvent(eventType, {
+    auctionID: bid.auctionId,
+    adUnitCode: bid.adUnitCode,
+    cpm: bid.cpm,
+    winningSize: size,
+    winningBidder: meta.demandSource || BIDDER_CODE,
+    siteUID: meta.siteUID,
+    page: meta.page,
+    site: meta.domain,
+    metaData: { impressionID: impressionIDs([bid.requestId]) },
+  });
+}
+
 const isBidRequestValid: BidderSpec<typeof BIDDER_CODE>['isBidRequestValid'] = (bid) => {
   return !!bid.mediaTypes?.banner && !!paramString(bid, 'siteId');
 };
@@ -473,18 +598,45 @@ const buildRequests: BidderSpec<typeof BIDDER_CODE>['buildRequests'] = (validBid
     if (group) group.push(bid);
     else groups.set(id, [bid]);
   });
-  const requests = Array.from(groups.values()).map(bids => ({
-    method: 'POST' as const,
-    url: ENDPOINT,
-    data: converter.toORTB({ bidRequests: bids, bidderRequest }),
-  }));
+  const requests = Array.from(groups.values()).map(bids => {
+    const data = converter.toORTB({ bidRequests: bids, bidderRequest });
+    rememberRequest(data, bidderRequest, bids);
+    sendEvents([requestEvent(data, bids)]);
+    return { method: 'POST' as const, url: ENDPOINT, data };
+  });
   return requests.length === 1 ? requests[0] : requests;
 };
 
 const interpretResponse: BidderSpec<typeof BIDDER_CODE>['interpretResponse'] = (serverResponse, request) => {
   const body = serverResponse?.body;
   if (body == null || typeof body !== 'object') return [];
-  return (converter.fromORTB({ response: body, request: request.data }) as ExtendedResponse).bids || [];
+  const ortb = request?.data;
+  const bids = (converter.fromORTB({ response: body, request: ortb }) as ExtendedResponse).bids || [];
+  if (ortb) bids.forEach(bid => stampBidTrace(bid, ortb));
+  if (bids.length && ortb) sendEvents([bidsEvent(ortb, bids)]);
+  return bids;
+};
+
+const onBidWon: BidderSpec<typeof BIDDER_CODE>['onBidWon'] = (bid) => {
+  sendEvents([outcomeEvent(EVENT.win, bid)]);
+};
+
+const onAdRenderSucceeded: BidderSpec<typeof BIDDER_CODE>['onAdRenderSucceeded'] = (bid) => {
+  sendEvents([outcomeEvent(EVENT.render, bid)]);
+};
+
+const onBidBillable: BidderSpec<typeof BIDDER_CODE>['onBidBillable'] = (bid) => {
+  sendEvents([outcomeEvent(EVENT.billable, bid)]);
+};
+
+const onTimeout: BidderSpec<typeof BIDDER_CODE>['onTimeout'] = (timeoutData) => {
+  sendEvents(timeoutData.map(bid => traceEvent(EVENT.timeout, {
+    auctionID: bid.auctionId,
+    adUnitCode: bid.adUnitCode,
+    siteUID: paramString(bid, 'siteId'),
+    configuredTimeout: bid.timeout,
+    metaData: { impressionID: impressionIDs([bid.bidId]) },
+  })));
 };
 
 const getUserSyncs: BidderSpec<typeof BIDDER_CODE>['getUserSyncs'] = (syncOptions, serverResponses, gdprConsent, uspConsent, gppConsent) => {
@@ -519,6 +671,10 @@ export const spec: BidderSpec<typeof BIDDER_CODE> = {
   buildRequests,
   interpretResponse,
   getUserSyncs,
+  onBidWon,
+  onAdRenderSucceeded,
+  onBidBillable,
+  onTimeout,
 };
 
 registerBidder(spec);

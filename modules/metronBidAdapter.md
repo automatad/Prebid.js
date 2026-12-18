@@ -76,6 +76,10 @@ https://scripts.mtrnx.com/user-sync/load-cookie.html?endpoint=https%3A%2F%2Fbid.
 
 Later auctions on the same page omit `ext.metron.syncBidders`. A response with no list leaves the flag set for the next request. An empty list clears it and registers no iframe.
 
+### Auction trace
+
+Each auction posts to `https://e01.atmtd.com/bidanalytics-event/json`, the same collector Mile uses, on the background queue. The event type starts with `metron-bidder-` and `bidder` is `metron`, so a Metron event is not a Mile event. `auctionID` is the Prebid auction id and `metaData.impressionID` is the bid id. The same two values are on the auction (`metron-bidder-request`), the returned bids (`metron-bidder-bids`), the win (`metron-bidder-win-notify`), the render (`metron-bidder-render`), and the billable event (`metron-bidder-billable`). A timeout uses `metron-bidder-timeout` and the same ids. `isPBS` is false. The auction id is not added to the bid request.
+
 ### Creative API
 
 A creative running in a friendly iframe can call the adapter on the parent page. `track` is for tracking. `call` is for anything else. Both accept whatever arguments the creative sends and do nothing until a behavior is attached. Calls queued on `que` before the adapter loads run once it does.

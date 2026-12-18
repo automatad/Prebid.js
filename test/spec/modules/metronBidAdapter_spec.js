@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { installCreativeApi, spec, storage, syncControl } from 'modules/metronBidAdapter.js';
+import { dep, installCreativeApi, spec, storage, syncControl } from 'modules/metronBidAdapter.js';
 import { config } from 'src/config.js';
 import { getGlobal } from 'src/prebidGlobal.js';
 
@@ -68,6 +68,14 @@ function built(bid = bannerBid(), request = bidderRequest([bid])) {
 }
 
 describe('metronBidAdapter', function () {
+  beforeEach(function () {
+    sinon.stub(dep, 'schedule');
+  });
+
+  afterEach(function () {
+    dep.schedule.restore();
+  });
+
   it('reuses the Mile GVL id', function () {
     expect(spec.gvlid).to.equal(1464);
   });
@@ -752,6 +760,90 @@ describe('metronBidAdapter', function () {
         { body: { ext: { metron: { syncBidders: ['rubicon'] } } } }
       ])).to.equal(undefined);
       expect(spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data.ext.metron.syncBidders).to.equal(true);
+    });
+  });
+
+  describe('trace', function () {
+    beforeEach(function () {
+      dep.schedule.callsFake(fn => fn());
+      sinon.stub(dep, 'ajax');
+    });
+
+    afterEach(function () {
+      dep.ajax.restore();
+    });
+
+    function sent() {
+      return dep.ajax.getCalls().map(call => JSON.parse(call.args[2])[0]);
+    }
+
+    it('joins the auction, bids, win, render, and billable event on the auction id and bid id', function () {
+      const bid = bannerBid();
+      const request = bidderRequest([bid]);
+      request.auctionId = 'auction-1';
+      request.pageViewId = 'pv-1';
+      const serverRequest = spec.buildRequests([bid], request);
+      const returned = spec.interpretResponse({
+        body: {
+          id: 'response-1',
+          cur: 'USD',
+          seatbid: [{
+            bid: [{
+              id: 'seat-1',
+              impid: 'bid-1',
+              price: 1.5,
+              adm: '<div>ad</div>',
+              crid: 'creative-1',
+              w: 300,
+              h: 250,
+              mtype: 1,
+            }],
+          }],
+        },
+      }, serverRequest);
+      const won = Object.assign({}, returned[0], {
+        auctionId: 'auction-1',
+        requestId: 'bid-1',
+        adUnitCode: 'ad-1',
+        cpm: 1.5,
+        width: 300,
+        height: 250,
+      });
+      spec.onBidWon(won);
+      spec.onAdRenderSucceeded(won);
+      spec.onBidBillable(won);
+
+      const events = sent();
+      expect(events.map(event => event.eventType)).to.deep.equal([
+        'metron-bidder-request',
+        'metron-bidder-bids',
+        'metron-bidder-win-notify',
+        'metron-bidder-render',
+        'metron-bidder-billable',
+      ]);
+      events.forEach(event => {
+        expect(event.bidder).to.equal('metron');
+        expect(event.isPBS).to.equal(false);
+        expect(event.auctionID).to.equal('auction-1');
+        expect(event.metaData.impressionID).to.include('bid-1');
+        expect(event.eventType.indexOf('mile-bidder-')).to.equal(-1);
+      });
+      expect(events[2].cpm).to.equal(1.5);
+      expect(events[2].winningSize).to.equal('300x250');
+      expect(events[2].siteUID).to.equal('m-1');
+      expect(dep.ajax.getCall(0).args[0]).to.equal('https://e01.atmtd.com/bidanalytics-event/json');
+      expect(dep.ajax.getCall(0).args[3]).to.include({ method: 'POST', keepalive: true });
+      expect(serverRequest.data.ext.metron.auctionId).to.equal(undefined);
+    });
+
+    it('reports a timeout with the same bid id', function () {
+      spec.onTimeout([{ bidId: 'bid-9', auctionId: 'auction-9', adUnitCode: 'ad-9', timeout: 800, params: { siteId: 'm-1' } }]);
+      const event = sent()[0];
+      expect(event.eventType).to.equal('metron-bidder-timeout');
+      expect(event.auctionID).to.equal('auction-9');
+      expect(event.metaData.impressionID).to.deep.equal(['bid-9']);
+      expect(event.configuredTimeout).to.equal(800);
+      expect(event.bidder).to.equal('metron');
     });
   });
 
