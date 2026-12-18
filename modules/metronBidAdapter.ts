@@ -1,14 +1,11 @@
-import { ACTIVITY_TRANSMIT_EIDS, ACTIVITY_TRANSMIT_UFPD } from '../src/activities/activities.js';
 import { activityParams } from '../src/activities/activityParams.js';
-import { isActivityAllowed } from '../src/activities/rules.js';
 import { MODULE_TYPE_BIDDER } from '../src/activities/modules.js';
 import { getMeta, getPageDocument, getTitle } from '../src/activities/pageDetail.js';
 import { type ExtendedResponse, type BidderSpec, registerBidder } from '../src/adapters/bidderFactory.js';
 import type { BidRequest, BidderRequest } from '../src/adapterManager.js';
 import { BANNER } from '../src/mediaTypes.js';
-import { getStorageManager } from '../src/storageManager.js';
 import { ajax } from '../src/ajax.js';
-import { deepSetValue, generateUUID, getWindowTop, inIframe, runBackgroundTask } from '../src/utils.js';
+import { deepSetValue, getWindowTop, inIframe, runBackgroundTask } from '../src/utils.js';
 import { getAdUnitElement } from '../src/utils/adUnits.js';
 import { isPlainObject } from '../src/utils/objects.js';
 import { getWinDimensions } from '../src/utils/winDimensions.js';
@@ -46,8 +43,6 @@ const USER_SYNC_PAGE = 'https://scripts.mtrnx.com/user-sync/load-cookie.html';
 const COOKIE_SYNC_ENDPOINT = 'https://bid.mtrnx.com/cookie_sync';
 const MAX_SYNC_BIDDERS = 10;
 const ANALYTICS_ENDPOINT = 'https://e01.atmtd.com/bidanalytics-event/json';
-const USER_ID_KEY = 'metron_uid';
-const USER_ID_MAX_AGE_MS = 365 * 24 * 60 * 60 * 1000;
 
 // True until a response answers ext.metron.syncBidders. One list per page is enough.
 export const syncControl = { pending: true };
@@ -57,7 +52,6 @@ export const dep = {
   schedule: runBackgroundTask,
 };
 
-export const storage = getStorageManager({ bidderCode: BIDDER_CODE });
 const DEFAULT_TTL = 300;
 // Ignore a clock skew that would report more than a minute of pre-request time.
 const MAX_AUCTION_ELAPSED_MS = 60000;
@@ -309,9 +303,6 @@ function addClientSignals(request: ORTBRequest, bidderRequest: BidderRequest<typ
   promoteOrtb26(request);
   if (request.user) delete request.user.buyeruid;
 
-  const storedUserId = metronUserId(bidderRequest.bidderCode);
-  if (storedUserId) deepSetValue(request, 'user.ext.metron.uid', storedUserId);
-
   const auctionStart = bidderRequest.auctionStart;
   const timeout = bidderRequest.timeout;
   if (typeof timeout === 'number' && Number.isFinite(timeout)) fillMissing(request, 'ext.metron.tmaxmax', timeout);
@@ -358,52 +349,6 @@ function syncBidderCodes(responses: { body?: unknown }[]): string[] | undefined 
       codes.push(code);
     }
     return codes;
-  }
-}
-
-function userIdAllowed(bidderCode: string) {
-  const params = activityParams(MODULE_TYPE_BIDDER, bidderCode || BIDDER_CODE);
-  return isActivityAllowed(ACTIVITY_TRANSMIT_EIDS, params) && isActivityAllowed(ACTIVITY_TRANSMIT_UFPD, params);
-}
-
-function readStoredUserId(): string {
-  try {
-    if (storage.localStorageIsEnabled()) {
-      const stored = storage.getDataFromLocalStorage(USER_ID_KEY);
-      if (typeof stored === 'string' && stored) return stored;
-    }
-  } catch (e) {}
-  try {
-    if (storage.cookiesAreEnabled()) {
-      const stored = storage.getCookie(USER_ID_KEY);
-      if (typeof stored === 'string' && stored) return stored;
-    }
-  } catch (e) {}
-  return '';
-}
-
-function writeStoredUserId(id: string) {
-  try {
-    if (storage.localStorageIsEnabled()) storage.setDataInLocalStorage(USER_ID_KEY, id);
-  } catch (e) {}
-  try {
-    if (storage.cookiesAreEnabled()) {
-      const expires = new Date(Date.now() + USER_ID_MAX_AGE_MS).toUTCString();
-      storage.setCookie(USER_ID_KEY, id, expires, 'Lax');
-    }
-  } catch (e) {}
-}
-
-function metronUserId(bidderCode: string): string {
-  if (!userIdAllowed(bidderCode)) return '';
-  try {
-    const existing = readStoredUserId();
-    if (existing) return existing;
-    const id = generateUUID();
-    writeStoredUserId(id);
-    return readStoredUserId() === id ? id : '';
-  } catch (e) {
-    return '';
   }
 }
 
@@ -665,7 +610,6 @@ const getUserSyncs: BidderSpec<typeof BIDDER_CODE>['getUserSyncs'] = (syncOption
 export const spec: BidderSpec<typeof BIDDER_CODE> = {
   code: BIDDER_CODE,
   gvlid: GVLID,
-  disclosureURL: 'local://modules/metronBidAdapterDisclosure.json',
   supportedMediaTypes: [BANNER],
   isBidRequestValid,
   buildRequests,

@@ -28,29 +28,29 @@ Maintainer: bidder@metron.exchange
 
 ### Description
 
-Metron ([metron.exchange](https://metron.exchange)) forwards one OpenRTB 2.6 request per auction to `https://bid.mtrnx.com/v1/request`. The body is `text/plain`. Contact [bidder@metron.exchange](mailto:bidder@metron.exchange).
+Metron ([metron.exchange](https://metron.exchange)) sends an OpenRTB 2.6 request to `https://bid.mtrnx.com/v1/request`. Bids are grouped by `siteId`, so one auction can produce more than one request. The body is `text/plain`. A bid is sent only when it has `mediaTypes.banner` and a `siteId`. Banner is the only declared format. Contact [bidder@metron.exchange](mailto:bidder@metron.exchange).
 
-The request keeps every first-party field already on `bidderRequest.ortb2` and each bid's `ortb2Imp`: currency, seats, blocked categories and apps, supply chain, deals, floors, GPID, user ids, consent (TCF EU, US Privacy, GPP, COPPA, DSA), and the ad unit's banner object. A publisher value is left as it is. OpenRTB 2.6 copies are added when only the Prebid extension is present (`source.schain`, `user.eids`, `user.consent`, `regs.gdpr`, `regs.us_privacy`, `regs.gpp`). Banner is the only declared format.
+The request keeps every first-party field already on `bidderRequest.ortb2` and each bid's `ortb2Imp`: currency, seats, blocked categories and apps, supply chain, deals, floors, GPID, user ids on `user.eids`, consent (TCF EU, US Privacy, GPP, COPPA, DSA), and the ad unit's banner object. A publisher value is left as it is. `user.buyeruid` is removed. OpenRTB 2.6 copies are added when only the Prebid extension is present (`source.schain`, `user.eids`, `user.consent`, `regs.gdpr`, `regs.us_privacy`, `regs.gpp`, `regs.gpp_sid`).
 
-When the browser can supply them, and the publisher has not already set them, the adapter also adds `imp.displaymanager`, slot counters, the GPT slot path, one viewability metric, page detail (title, description, and Open Graph), device pixel ratio, connection, timezone, visibility, and webdriver. The referrer chain is sent once, on `site.ext.frames`. `tmax` is the auction time still remaining, and `ext.metron.tmaxmax` is the original timeout. `cur` defaults to USD. IP address, precise location, GPT targeting, `pbadslot`, and `user.buyeruid` are not created here.
+The adapter fills these when the publisher has not already set them:
 
-Metron reuses GVL ID 1464. With Prebid's default TCF control, the bid request and device storage are allowed when GDPR applies and vendor 1464 has a legal basis. GDPR, US Privacy, GPP, and COPPA on the bidder request are forwarded.
+- `imp.displaymanager`, `imp.displaymanagerver`, `imp.ext.adUnitCode`, and `imp.ext.placementId` (which also fills an empty `imp.tagid`)
+- slot counters on `imp.ext.counters`: `auctionsCount`, `bidRequestsCount`, `bidderRequestsCount`, `bidderWinsCount`
+- the GPT slot path and element id on `imp.ext.gpt`
+- one viewability metric when the slot element can be measured
+- page detail, when the publisher allows it, on `site.ext.pageDetail` (title, Open Graph title, meta description, Open Graph description, keywords, charset, and scroll size). An empty `site.content.title` is filled from the page title. Document language goes on `site.ext.data.documentLang`, and `og:url` on `site.ext.ogUrl`
+- the referrer chain once, on `site.ext.frames`
+- device pixel ratio, connection, timezone, UTC offset, visibility and `document.hidden`, webdriver, and `device.js`
+- `ext.metron.siteId`, and `publisher.id` when first-party data has none
+- `ext.metron.channel`, `ext.metron.adapter`, `ext.metron.bidderRequestId`, `ext.metron.pageViewId`, `ext.metron.auctionStart`, and `ext.metron.adUnitCount`
+- `ext.metron.tmaxmax`, the original timeout. When the elapsed time is between 0 and 60 seconds, `ext.metron.auctionElapsedMs` is that elapsed time and `tmax` is the time still remaining
+- `cur`, defaulting to USD
 
-### Device storage
+The Prebid auction id is not added to the bid request. IP address, precise location, GPT targeting, and `pbadslot` are not created here.
 
-The adapter stores one identifier, `metron_uid`, on the publisher's origin: a first-party cookie (1 year, `SameSite=Lax`) and the same value in `localStorage`. It is written once, when storage is allowed, no value is already stored, and both `transmitEids` and `transmitUfpd` are allowed for `metron`. Later requests read that value and send it as `user.ext.metron.uid`. It does not replace a publisher value at `user.ext.metronId`. The site id stays `ext.metron.siteId`. It is not shared across sites.
+Metron reuses GVL ID 1464. With Prebid's default TCF control, the bid request is allowed when GDPR applies and vendor 1464 has a legal basis. GDPR, US Privacy, GPP, and COPPA on the bidder request are forwarded.
 
-If device storage is restricted, allow it for this bidder:
-
-```javascript
-pbjs.bidderSettings = {
-  metron: {
-    storageAllowed: true
-  }
-};
-```
-
-The key is disclosed in `metadata/disclosures/modules/metronBidAdapterDisclosure.json`.
+The adapter does not store its own identifier. A SharedID already on the request is forwarded as `user.eids`.
 
 ### User sync
 
@@ -72,13 +72,13 @@ While that iframe is allowed and this page has not yet been given a bidder list,
 https://scripts.mtrnx.com/user-sync/load-cookie.html?endpoint=https%3A%2F%2Fbid.mtrnx.com%2Fcookie_sync&bidders=rubicon%2Cpubmatic&coop_sync=0
 ```
 
-`endpoint` sends the page's `POST /cookie_sync` to `bid.mtrnx.com`. The `uids` cookie is then on the same host as the Metron auction. The page's own default is `pbs.atmtd.com`, so the adapter always passes `endpoint` and does not rely on that default. `bidders` replaces the page's built-in list. `coop_sync=0` keeps Prebid Server from adding bidders beyond it. Consent on the auction is copied to `gdpr`, `gdpr_consent`, `us_privacy`, `gpp`, and `gpp_sid`.
+`endpoint` sends the page's `POST /cookie_sync` to `bid.mtrnx.com`. The `uids` cookie is then on the same host as the Metron auction. The page's own default is `pbs.atmtd.com`, so the adapter always passes `endpoint` and does not rely on that default. `bidders` replaces the page's built-in list. At most 10 codes are used, and each code must be letters, digits, `_`, or `-`. `coop_sync=0` keeps Prebid Server from adding bidders beyond it. Consent on the auction is copied to `gdpr`, `gdpr_consent`, `us_privacy`, `gpp`, and `gpp_sid`. The bid request is sent with credentials, so that cookie goes with it.
 
 Later auctions on the same page omit `ext.metron.syncBidders`. A response with no list leaves the flag set for the next request. An empty list clears it and registers no iframe.
 
 ### Auction trace
 
-Each auction posts to `https://e01.atmtd.com/bidanalytics-event/json`, the same collector Mile uses, on the background queue. The event type starts with `metron-bidder-` and `bidder` is `metron`, so a Metron event is not a Mile event. `auctionID` is the Prebid auction id and `metaData.impressionID` is the bid id. The same two values are on the auction (`metron-bidder-request`), the returned bids (`metron-bidder-bids`), the win (`metron-bidder-win-notify`), the render (`metron-bidder-render`), and the billable event (`metron-bidder-billable`). A timeout uses `metron-bidder-timeout` and the same ids. `isPBS` is false. The auction id is not added to the bid request.
+Each auction posts to `https://e01.atmtd.com/bidanalytics-event/json`, the same collector Mile uses, on the background queue. The event type starts with `metron-bidder-` and `bidder` is `metron`, so a Metron event is not a Mile event. `auctionID` is the Prebid auction id and `metaData.impressionID` is the bid id. The same two values are on the auction (`metron-bidder-request`), the returned bids (`metron-bidder-bids`), the win (`metron-bidder-win-notify`), the render (`metron-bidder-render`), and the billable event (`metron-bidder-billable`). A timeout uses `metron-bidder-timeout` and the same ids. `siteUID` is the `siteId`. On a win, render, or billable event, `winningBidder` is the seat (`meta.demandSource`) or `metron`. `isPBS` is false. The auction id is not added to the bid request.
 
 ### Creative API
 
@@ -89,6 +89,10 @@ var metron = window.parent.metron;
 metron.track('card-view', { position: 2 });
 metron.call('hook-name', { any: true });
 ```
+
+### Bid response
+
+`mtype` sets the media type. When `mtype` is absent, `ext.prebid.type` is used. The seat is copied to `meta.demandSource`, and `meta.mediaType` is set. `burl` becomes an impression image tracker and `ext.prebid.events.win` becomes a win image tracker. Currency defaults to USD when the response has no `cur`. The bid TTL is 300 seconds and revenue is net.
 
 ### Bid Params
 

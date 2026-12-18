@@ -1,10 +1,8 @@
 import { expect } from 'chai';
-import { dep, installCreativeApi, spec, storage, syncControl } from 'modules/metronBidAdapter.js';
+import { dep, installCreativeApi, spec, syncControl } from 'modules/metronBidAdapter.js';
 import { config } from 'src/config.js';
-import { getGlobal } from 'src/prebidGlobal.js';
 
 const ENDPOINT = 'https://bid.mtrnx.com/v1/request';
-const USER_ID_KEY = 'metron_uid';
 
 function bannerBid(extra = {}) {
   return {
@@ -108,46 +106,6 @@ describe('metronBidAdapter', function () {
   });
 
   describe('buildRequests', function () {
-    it('stores a metron user id once and sends the same id on the next request', function () {
-      const previous = getGlobal().bidderSettings;
-      const setCookie = storage.setCookie;
-      const setLocal = storage.setDataInLocalStorage;
-      getGlobal().bidderSettings = { metron: { storageAllowed: true } };
-      let writes = 0;
-      storage.setCookie = function () {
-        writes += 1;
-        return setCookie.apply(storage, arguments);
-      };
-      storage.setDataInLocalStorage = function () {
-        writes += 1;
-        return setLocal.apply(storage, arguments);
-      };
-      try {
-        storage.removeDataFromLocalStorage(USER_ID_KEY);
-        storage.setCookie(USER_ID_KEY, '', 'Thu, 01 Jan 1970 00:00:00 GMT', 'Lax');
-        writes = 0;
-        const first = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data.user.ext.metron.uid;
-        expect(first).to.be.a('string').and.match(/^[0-9a-f-]{36}$/);
-        expect(storage.getDataFromLocalStorage(USER_ID_KEY)).to.equal(first);
-        const written = writes;
-        expect(written).to.be.above(0);
-        const second = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data.user.ext.metron.uid;
-        expect(second).to.equal(first);
-        expect(writes).to.equal(written);
-        const withPublisher = bidderRequest([bannerBid()]);
-        withPublisher.ortb2.user.ext.metronId = 'from-fpd';
-        const third = spec.buildRequests([bannerBid()], withPublisher).data;
-        expect(third.user.ext.metron.uid).to.equal(first);
-        expect(third.user.ext.metronId).to.equal('from-fpd');
-      } finally {
-        storage.setCookie = setCookie;
-        storage.setDataInLocalStorage = setLocal;
-        storage.removeDataFromLocalStorage(USER_ID_KEY);
-        storage.setCookie(USER_ID_KEY, '', 'Thu, 01 Jan 1970 00:00:00 GMT', 'Lax');
-        getGlobal().bidderSettings = previous;
-      }
-    });
-
     it('posts the OpenRTB body to the metron endpoint', function () {
       const request = built();
       expect(request.method).to.equal('POST');
@@ -235,6 +193,7 @@ describe('metronBidAdapter', function () {
         expect(data.site.ext.frames.topmostLocation).to.equal('https://publisher.example/top');
         expect(data.site.ext.pageDetail && data.site.ext.pageDetail.canonicalUrl).to.equal(undefined);
         expect(data.user.eids[0].source).to.equal('sharedid.org');
+        expect(data.user.ext.metron).to.equal(undefined);
         expect(data.user.buyeruid).to.equal(undefined);
         expect(data.regs.gdpr).to.equal(1);
         expect(data.source.schain.nodes[0].sid).to.equal('pub-1');
