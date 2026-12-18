@@ -4,7 +4,7 @@
       "identifier": "metron_uid",
       "type": "cookie",
       "maxAgeSeconds": 31536000,
-      "cookieRefresh": true,
+      "cookieRefresh": false,
       "domains": ["*"],
       "purposes": [1]
     },
@@ -18,7 +18,7 @@
   "domains": [
     {
       "domain": "*",
-      "use": "Metron stores a random identifier (metron_uid) in the publisher origin as a first-party cookie and in localStorage. It is sent on bid requests as user.ext.metronId."
+      "use": "Metron stores a random identifier (metron_uid) in the publisher origin as a first-party cookie and in localStorage. It is written once and sent on bid requests as user.ext.metron.uid."
     }
   ]
 }

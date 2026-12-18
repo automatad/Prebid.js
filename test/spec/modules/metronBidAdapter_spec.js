@@ -72,20 +72,21 @@ describe('metronBidAdapter', function () {
   });
 
   describe('isBidRequestValid', function () {
-    it('accepts banner, video, native, and audio', function () {
+    it('accepts banner only', function () {
+      expect(spec.supportedMediaTypes).to.deep.equal(['banner']);
       expect(spec.isBidRequestValid(bannerBid())).to.equal(true);
       expect(spec.isBidRequestValid(bannerBid({
         mediaTypes: { video: { playerSize: [640, 480], mimes: ['video/mp4'] } },
-      }))).to.equal(true);
+      }))).to.equal(false);
       expect(spec.isBidRequestValid(bannerBid({
         mediaTypes: { native: { title: { required: true, len: 80 } } },
-      }))).to.equal(true);
+      }))).to.equal(false);
       expect(spec.isBidRequestValid(bannerBid({
         mediaTypes: { audio: { mimes: ['audio/mp4'] } },
-      }))).to.equal(true);
+      }))).to.equal(false);
     });
 
-    it('rejects a bid with no banner, video, native, or audio', function () {
+    it('rejects a bid with no banner', function () {
       expect(spec.isBidRequestValid(bannerBid({ mediaTypes: {} }))).to.equal(false);
       expect(spec.isBidRequestValid({ params: { siteId: 'm-1', placementId: 'pl-1' } })).to.equal(false);
     });
@@ -116,18 +117,19 @@ describe('metronBidAdapter', function () {
         storage.removeDataFromLocalStorage(USER_ID_KEY);
         storage.setCookie(USER_ID_KEY, '', 'Thu, 01 Jan 1970 00:00:00 GMT', 'Lax');
         writes = 0;
-        const first = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data.user.ext.metronId;
+        const first = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data.user.ext.metron.uid;
         expect(first).to.be.a('string').and.match(/^[0-9a-f-]{36}$/);
         expect(storage.getDataFromLocalStorage(USER_ID_KEY)).to.equal(first);
         const written = writes;
         expect(written).to.be.above(0);
-        const second = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data.user.ext.metronId;
+        const second = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data.user.ext.metron.uid;
         expect(second).to.equal(first);
         expect(writes).to.equal(written);
         const withPublisher = bidderRequest([bannerBid()]);
         withPublisher.ortb2.user.ext.metronId = 'from-fpd';
-        const third = spec.buildRequests([bannerBid()], withPublisher).data.user.ext.metronId;
-        expect(third).to.equal(first);
+        const third = spec.buildRequests([bannerBid()], withPublisher).data;
+        expect(third.user.ext.metron.uid).to.equal(first);
+        expect(third.user.ext.metronId).to.equal('from-fpd');
       } finally {
         storage.setCookie = setCookie;
         storage.setDataInLocalStorage = setLocal;
@@ -201,7 +203,8 @@ describe('metronBidAdapter', function () {
         expect(data.device.ext.webdriver.navigatorWebdriver).to.be.a('boolean');
         expect(data.device.ext.webdriver.seleniumDetected).to.be.a('boolean');
         expect(data.device.js).to.equal(1);
-        expect(data.device.ext.timezoneOffset).to.equal(new Date().getTimezoneOffset());
+        expect(data.device.ext.timezoneOffset).to.equal(undefined);
+        expect(data.ext.metron.tmaxmax).to.equal(request.timeout);
         expect(data.device.ext.clientTimestamp).to.be.a('number');
         expect(data.device.ext.visibilityState).to.be.a('string');
         expect(data.device.ext.perfTiming).to.equal(undefined);
@@ -289,7 +292,6 @@ describe('metronBidAdapter', function () {
 
     it('forwards first-party OpenRTB fields it did not collect', function () {
       const bid = bannerBid({
-        rtd: { predictedViewability: 0.81 },
         ortb2Imp: {
           tagid: '/1234567/news',
           bidfloor: 1.45,
@@ -383,7 +385,7 @@ describe('metronBidAdapter', function () {
       expect(data.site.content.title).to.equal('Kept title');
       expect(data.ext.prebid.adapterVersion).to.equal('kept');
       expect(data.ext.prebid.auctionId).to.equal(undefined);
-      expect(data.ext.metron.auctionId).to.equal('auction-1');
+      expect(data.ext.metron.auctionId).to.equal(undefined);
       expect(data.ext.metron.bidderRequestId).to.equal('bidder-request-1');
       expect(data.ext.metron.pageViewId).to.equal('pv-1');
       expect(imp.tagid).to.equal('/1234567/news');
@@ -395,7 +397,7 @@ describe('metronBidAdapter', function () {
       expect(imp.ext.gpid).to.equal('/1234567/news#slot');
       expect(imp.ext.ae).to.equal(1);
       expect(imp.ext.data.customSlotMeta.section).to.equal('finance');
-      expect(imp.ext.rtd.predictedViewability).to.equal(0.81);
+      expect(imp.ext.rtd).to.equal(undefined);
     });
 
     it('does not overwrite a publisher pixel ratio or utc offset', function () {
@@ -527,6 +529,7 @@ describe('metronBidAdapter', function () {
         id: 'response-1',
         cur: 'USD',
         seatbid: [{
+          seat: 'appnexus',
           bid: [{
             id: 'seat-bid-1',
             impid: 'bid-1',
@@ -536,6 +539,8 @@ describe('metronBidAdapter', function () {
             w: 300,
             h: 250,
             mtype: 1,
+            burl: 'https://bid.mtrnx.com/burl',
+            ext: { prebid: { events: { win: 'https://bid.mtrnx.com/win' } } },
           }],
         }],
       },
@@ -552,6 +557,41 @@ describe('metronBidAdapter', function () {
       expect(bids[0].ad).to.contain('<div>Test Ad</div>');
       expect(bids[0].currency).to.equal('USD');
       expect(bids[0].netRevenue).to.equal(true);
+      expect(bids[0].mediaType).to.equal('banner');
+      expect(bids[0].meta.mediaType).to.equal('banner');
+      expect(bids[0].meta.demandSource).to.equal('appnexus');
+      expect(bids[0].eventtrackers).to.deep.include({ event: 1, method: 1, url: 'https://bid.mtrnx.com/burl' });
+      expect(bids[0].eventtrackers).to.deep.include({ event: 500, method: 1, url: 'https://bid.mtrnx.com/win' });
+    });
+
+    it('uses ext.prebid.type when mtype is missing and drops a bid with neither', function () {
+      const request = built();
+      const bids = spec.interpretResponse({
+        body: {
+          id: 'response-types',
+          cur: 'USD',
+          seatbid: [{
+            bid: [
+              { id: 'typed', impid: 'bid-1', price: 1.2, adm: '<div>ok</div>', ext: { prebid: { type: 'banner' } } },
+              { id: 'untyped', impid: 'bid-1', price: 1.1, adm: '<div>no</div>' },
+            ],
+          }],
+        },
+      }, request);
+      expect(bids).to.have.lengthOf(1);
+      expect(bids[0].seatBidId).to.equal('typed');
+      expect(bids[0].mediaType).to.equal('banner');
+    });
+
+    it('defaults the bid currency to USD when the response omits cur', function () {
+      const request = built();
+      const bids = spec.interpretResponse({
+        body: {
+          id: 'response-cur',
+          seatbid: [{ bid: [{ id: 'b', impid: 'bid-1', price: 1, adm: '<div>ad</div>', mtype: 1 }] }],
+        },
+      }, request);
+      expect(bids[0].currency).to.equal('USD');
     });
 
     if (FEATURES.VIDEO) {
