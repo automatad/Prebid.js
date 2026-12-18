@@ -34,7 +34,7 @@ The request keeps every first-party field already on `bidderRequest.ortb2` and e
 
 When the browser can supply them, and the publisher has not already set them, the adapter also adds `imp.displaymanager`, slot counters, the GPT slot path, one viewability metric, page detail (title, description, and Open Graph), device pixel ratio, connection, timezone, visibility, and webdriver. The referrer chain is sent once, on `site.ext.frames`. `tmax` is the auction time still remaining, and `ext.metron.tmaxmax` is the original timeout. `cur` defaults to USD. IP address, precise location, GPT targeting, `pbadslot`, and `user.buyeruid` are not created here.
 
-Metron reuses GVL ID 1464. With Prebid's default TCF control, the bid request and device storage are allowed when GDPR applies and vendor 1464 has a legal basis. GDPR, US Privacy, GPP, and COPPA on the bidder request are forwarded. There is no user sync.
+Metron reuses GVL ID 1464. With Prebid's default TCF control, the bid request and device storage are allowed when GDPR applies and vendor 1464 has a legal basis. GDPR, US Privacy, GPP, and COPPA on the bidder request are forwarded.
 
 ### Device storage
 
@@ -51,6 +51,40 @@ pbjs.bidderSettings = {
 ```
 
 The key is disclosed in `metadata/disclosures/modules/metronBidAdapterDisclosure.json`.
+
+### User sync
+
+Upstream bidders are synced through `https://scripts.mtrnx.com/user-sync/load-cookie.html`. The adapter registers that iframe once per page, and only after the publisher allows iframe syncs for `metron`:
+
+```javascript
+pbjs.setConfig({
+  userSync: {
+    filterSettings: {
+      iframe: { bidders: ['metron'], filter: 'include' }
+    }
+  }
+});
+```
+
+While that iframe is allowed and this page has not yet been given a bidder list, the bid request sets `ext.metron.syncBidders` to `true`. The matching response carries the ordered bidder codes for the site in `ext.metron.syncBidders`. The adapter then loads:
+
+```text
+https://scripts.mtrnx.com/user-sync/load-cookie.html?endpoint=https%3A%2F%2Fbid.mtrnx.com%2Fcookie_sync&bidders=rubicon%2Cpubmatic&coop_sync=0
+```
+
+`endpoint` sends the page's `POST /cookie_sync` to `bid.mtrnx.com`. The `uids` cookie is then on the same host as the Metron auction. The page's own default is `pbs.atmtd.com`, so the adapter always passes `endpoint` and does not rely on that default. `bidders` replaces the page's built-in list. `coop_sync=0` keeps Prebid Server from adding bidders beyond it. Consent on the auction is copied to `gdpr`, `gdpr_consent`, `us_privacy`, `gpp`, and `gpp_sid`.
+
+Later auctions on the same page omit `ext.metron.syncBidders`. A response with no list leaves the flag set for the next request. An empty list clears it and registers no iframe.
+
+### Creative API
+
+A creative running in a friendly iframe can call the adapter on the parent page. `track` is for tracking. `call` is for anything else. Both accept whatever arguments the creative sends and do nothing until a behavior is attached. Calls queued on `que` before the adapter loads run once it does.
+
+```javascript
+var metron = window.parent.metron;
+metron.track('card-view', { position: 2 });
+metron.call('hook-name', { any: true });
+```
 
 ### Bid Params
 

@@ -1,5 +1,6 @@
 import { expect } from 'chai';
-import { spec, storage } from 'modules/metronBidAdapter.js';
+import { installCreativeApi, spec, storage, syncControl } from 'modules/metronBidAdapter.js';
+import { config } from 'src/config.js';
 import { getGlobal } from 'src/prebidGlobal.js';
 
 const ENDPOINT = 'https://bid.mtrnx.com/v1/request';
@@ -644,6 +645,153 @@ describe('metronBidAdapter', function () {
       const request = built();
       expect(spec.interpretResponse({ body: { id: 'x', seatbid: [] } }, request)).to.deep.equal([]);
       expect(spec.interpretResponse({ body: null }, request)).to.deep.equal([]);
+    });
+  });
+
+  describe('user sync', function () {
+    const syncOptions = { iframeEnabled: true, pixelEnabled: true };
+
+    function allowIframeSync() {
+      config.setConfig({
+        userSync: {
+          syncEnabled: true,
+          filterSettings: {
+            iframe: { bidders: ['metron'], filter: 'include' }
+          }
+        }
+      });
+    }
+
+    function blockIframeSync() {
+      config.setConfig({
+        userSync: {
+          syncEnabled: true,
+          filterSettings: {
+            iframe: { bidders: ['not-metron'], filter: 'include' },
+            image: { bidders: '*', filter: 'include' }
+          }
+        }
+      });
+    }
+
+    beforeEach(function () {
+      syncControl.pending = true;
+      allowIframeSync();
+    });
+
+    afterEach(function () {
+      syncControl.pending = true;
+      config.resetConfig();
+    });
+
+    it('asks for the bidder list only when metron iframe sync is allowed', function () {
+      const asked = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data;
+      expect(asked.ext.metron.syncBidders).to.equal(true);
+
+      blockIframeSync();
+      const skipped = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data;
+      expect(skipped.ext.metron.syncBidders).to.equal(undefined);
+    });
+
+    it('removes a publisher syncBidders value when the adapter is not asking', function () {
+      blockIframeSync();
+      const request = bidderRequest([bannerBid()]);
+      request.ortb2.ext = { metron: { syncBidders: ['rubicon'] } };
+      const data = spec.buildRequests([bannerBid()], request).data;
+      expect(data.ext.metron.syncBidders).to.equal(undefined);
+    });
+
+    it('loads the shared sync page with the metron cookie endpoint and the returned bidders', function () {
+      const syncs = spec.getUserSyncs(syncOptions, [
+        { body: { id: 'no-list' } },
+        { body: { ext: { metron: { syncBidders: [' rubicon ', 'pubmatic', 'rubicon', 'bad code', 1, 'openx'] } } } }
+      ], { gdprApplies: true, consentString: 'consent' }, '1YNN', { gppString: 'gpp', applicableSections: [1, 2] });
+
+      expect(syncs).to.have.lengthOf(1);
+      expect(syncs[0].type).to.equal('iframe');
+      const url = new URL(syncs[0].url);
+      expect(url.origin + url.pathname).to.equal('https://scripts.mtrnx.com/user-sync/load-cookie.html');
+      expect(url.searchParams.get('endpoint')).to.equal('https://bid.mtrnx.com/cookie_sync');
+      expect(url.searchParams.get('bidders')).to.equal('rubicon,pubmatic,openx');
+      expect(url.searchParams.get('coop_sync')).to.equal('0');
+      expect(url.searchParams.get('gdpr')).to.equal('1');
+      expect(url.searchParams.get('gdpr_consent')).to.equal('consent');
+      expect(url.searchParams.get('us_privacy')).to.equal('1YNN');
+      expect(url.searchParams.get('gpp')).to.equal('gpp');
+      expect(url.searchParams.get('gpp_sid')).to.equal('1,2');
+
+      const again = spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data;
+      expect(again.ext.metron.syncBidders).to.equal(undefined);
+      expect(spec.getUserSyncs(syncOptions, [
+        { body: { ext: { metron: { syncBidders: ['appnexus'] } } } }
+      ])).to.equal(undefined);
+    });
+
+    it('keeps asking when the response has no bidder list', function () {
+      expect(spec.getUserSyncs(syncOptions, [{ body: { id: 'x' } }, { body: null }])).to.equal(undefined);
+      expect(spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data.ext.metron.syncBidders).to.equal(true);
+    });
+
+    it('stops asking and registers nothing when the server sends an empty list', function () {
+      expect(spec.getUserSyncs(syncOptions, [
+        { body: { ext: { metron: { syncBidders: [] } } } }
+      ])).to.equal(undefined);
+      expect(spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data.ext.metron.syncBidders).to.equal(undefined);
+    });
+
+    it('sends at most ten bidder codes', function () {
+      const codes = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'];
+      const syncs = spec.getUserSyncs(syncOptions, [
+        { body: { ext: { metron: { syncBidders: codes } } } }
+      ]);
+      expect(new URL(syncs[0].url).searchParams.get('bidders')).to.equal('a,b,c,d,e,f,g,h,i,j');
+    });
+
+    it('does not consume the list when iframe sync is disabled for this call', function () {
+      expect(spec.getUserSyncs({ iframeEnabled: false, pixelEnabled: true }, [
+        { body: { ext: { metron: { syncBidders: ['rubicon'] } } } }
+      ])).to.equal(undefined);
+      expect(spec.buildRequests([bannerBid()], bidderRequest([bannerBid()])).data.ext.metron.syncBidders).to.equal(true);
+    });
+  });
+
+  describe('creative api', function () {
+    it('accepts tracking and other calls from the creative', function () {
+      expect(window.metron.track).to.be.a('function');
+      expect(window.metron.call).to.be.a('function');
+      expect(() => window.metron.track('card-view', { position: 2 })).to.not.throw();
+      expect(() => window.metron.call('later', { any: true })).to.not.throw();
+    });
+
+    it('keeps a hook that replaced a placeholder', function () {
+      const previous = window.metron.track;
+      let seen = null;
+      window.metron.track = function (event) { seen = event; };
+      try {
+        installCreativeApi(window);
+        window.metron.track('kept');
+        expect(seen).to.equal('kept');
+      } finally {
+        window.metron.track = previous;
+      }
+    });
+
+    it('runs calls the creative queued before the placeholders were installed', function () {
+      const previous = window.metron;
+      let ran = false;
+      window.metron = {
+        que: [function (api) {
+          ran = true;
+          api.track('queued', { position: 1 });
+        }],
+      };
+      try {
+        const api = installCreativeApi(window);
+        expect(ran).to.equal(true);
+        expect(api.que).to.deep.equal([]);
+      } finally {
+        window.metron = previous;
+      }
     });
   });
 });

@@ -21,6 +21,7 @@ import { getCurrencyFromBidderRequest } from '../libraries/ortb2Utils/currency.j
 import { getViewability, isViewabilityMeasurable } from '../libraries/percentInView/percentInView.js';
 import { getTimeZone } from '../libraries/timezone/timezone.js';
 import { isSeleniumDetected, isWebdriverEnabled } from '../libraries/webdriver/webdriver.js';
+import { userSync } from '../src/userSync.js';
 import type { ORTBImp, ORTBRequest } from '../src/types/ortb/request.d.ts';
 
 /**
@@ -40,8 +41,14 @@ declare module '../src/adUnits' {
 const BIDDER_CODE = 'metron';
 const GVLID = 1464;
 const ENDPOINT = 'https://bid.mtrnx.com/v1/request';
+const USER_SYNC_PAGE = 'https://scripts.mtrnx.com/user-sync/load-cookie.html';
+const COOKIE_SYNC_ENDPOINT = 'https://bid.mtrnx.com/cookie_sync';
+const MAX_SYNC_BIDDERS = 10;
 const USER_ID_KEY = 'metron_uid';
 const USER_ID_MAX_AGE_MS = 365 * 24 * 60 * 60 * 1000;
+
+// True until a response answers ext.metron.syncBidders. One list per page is enough.
+export const syncControl = { pending: true };
 
 export const storage = getStorageManager({ bidderCode: BIDDER_CODE });
 const DEFAULT_TTL = 300;
@@ -317,6 +324,34 @@ function addClientSignals(request: ORTBRequest, bidderRequest: BidderRequest<typ
   fillMissing(request, 'ext.metron.auctionStart', auctionStart);
   const adUnits = new Set(bids.map(bid => bid.adUnitCode).filter(Boolean));
   if (adUnits.size) fillMissing(request, 'ext.metron.adUnitCount', adUnits.size);
+  setSyncBidderSignal(request);
+}
+
+function setSyncBidderSignal(request: ORTBRequest) {
+  const metron = request.ext?.metron as Record<string, unknown> | undefined;
+  if (syncControl.pending && userSync.canBidderRegisterSync('iframe', BIDDER_CODE)) {
+    deepSetValue(request, 'ext.metron.syncBidders', true);
+    return;
+  }
+  if (metron && Object.prototype.hasOwnProperty.call(metron, 'syncBidders')) delete metron.syncBidders;
+}
+
+function syncBidderCodes(responses: { body?: unknown }[]): string[] | undefined {
+  for (const response of responses || []) {
+    const listed = readPath((response?.body ?? {}) as object, 'ext.metron.syncBidders');
+    if (!Array.isArray(listed)) continue;
+    const codes: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of listed) {
+      if (codes.length === MAX_SYNC_BIDDERS) break;
+      if (typeof entry !== 'string') continue;
+      const code = entry.trim();
+      if (!/^[A-Za-z0-9_-]+$/.test(code) || seen.has(code)) continue;
+      seen.add(code);
+      codes.push(code);
+    }
+    return codes;
+  }
 }
 
 function userIdAllowed(bidderCode: string) {
@@ -398,6 +433,34 @@ function addImpSignals(imp: ORTBImp, bid: MetronBid) {
   addGpt(imp, bid);
 }
 
+export interface MetronCreativeApi {
+  track: (...args: unknown[]) => void;
+  call: (...args: unknown[]) => void;
+  que: Array<(api: MetronCreativeApi) => void>;
+}
+
+function creativePlaceholder(..._args: unknown[]) {
+  // Creative calls are accepted and ignored until a behavior is attached.
+}
+
+export function installCreativeApi(win: Window = window): MetronCreativeApi {
+  const host = win as Window & { metron?: Partial<MetronCreativeApi> };
+  const existing = host.metron || {};
+  const queued = Array.isArray(existing.que) ? existing.que.slice() : [];
+  const api: MetronCreativeApi = {
+    track: typeof existing.track === 'function' ? existing.track : creativePlaceholder,
+    call: typeof existing.call === 'function' ? existing.call : creativePlaceholder,
+    que: [],
+  };
+  host.metron = api;
+  queued.forEach(fn => {
+    try {
+      if (typeof fn === 'function') fn(api);
+    } catch (e) {}
+  });
+  return api;
+}
+
 const isBidRequestValid: BidderSpec<typeof BIDDER_CODE>['isBidRequestValid'] = (bid) => {
   return !!bid.mediaTypes?.banner && !!paramString(bid, 'siteId');
 };
@@ -424,6 +487,29 @@ const interpretResponse: BidderSpec<typeof BIDDER_CODE>['interpretResponse'] = (
   return (converter.fromORTB({ response: body, request: request.data }) as ExtendedResponse).bids || [];
 };
 
+const getUserSyncs: BidderSpec<typeof BIDDER_CODE>['getUserSyncs'] = (syncOptions, serverResponses, gdprConsent, uspConsent, gppConsent) => {
+  if (!syncOptions?.iframeEnabled || !syncControl.pending) return;
+  const codes = syncBidderCodes(serverResponses);
+  if (codes == null) return;
+  syncControl.pending = false;
+  if (!codes.length) return;
+
+  const url = new URL(USER_SYNC_PAGE);
+  url.searchParams.set('endpoint', COOKIE_SYNC_ENDPOINT);
+  url.searchParams.set('bidders', codes.join(','));
+  url.searchParams.set('coop_sync', '0');
+  if (gdprConsent) {
+    url.searchParams.set('gdpr', gdprConsent.gdprApplies ? '1' : '0');
+    url.searchParams.set('gdpr_consent', gdprConsent.consentString || '');
+  }
+  if (uspConsent) url.searchParams.set('us_privacy', uspConsent);
+  if (gppConsent?.gppString) {
+    url.searchParams.set('gpp', gppConsent.gppString);
+    if (gppConsent.applicableSections?.length) url.searchParams.set('gpp_sid', gppConsent.applicableSections.join(','));
+  }
+  return [{ type: 'iframe', url: url.href }];
+};
+
 export const spec: BidderSpec<typeof BIDDER_CODE> = {
   code: BIDDER_CODE,
   gvlid: GVLID,
@@ -432,6 +518,8 @@ export const spec: BidderSpec<typeof BIDDER_CODE> = {
   isBidRequestValid,
   buildRequests,
   interpretResponse,
+  getUserSyncs,
 };
 
 registerBidder(spec);
+installCreativeApi();
